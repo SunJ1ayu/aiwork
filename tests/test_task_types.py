@@ -66,7 +66,7 @@ class TaskTypes(unittest.TestCase):
 
     def run_cli(self, *args):
         return subprocess.run([str(ENTRY), *map(str, args)], env=self.env,
-                              text=True, capture_output=True, timeout=15)
+                              text=True, capture_output=True, timeout=15, cwd=self.folder)
 
     def evaluate(self, model='first', *extra):
         result = self.run_cli('evaluate', '--settings', self.settings,
@@ -88,6 +88,24 @@ class TaskTypes(unittest.TestCase):
                 if name == 'model-evaluation':
                     self.assertTrue({'pull-request', 'ci', 'merge'}.isdisjoint(plan['stages']))
                     self.assertIsNone(plan['review'])
+
+    def test_existing_trusted_label_dispatch_accepts_both_task_types(self):
+        sys.path.insert(0, str(ROOT / 'bin'))
+        import _label_dispatch as dispatch
+        for task_type in ('pull-request', 'model-evaluation'):
+            issue = {'number': 17, 'state': 'open', 'labels': [{'name': 'aiwork:task:openai'}],
+                     'body': 'task_type: ' + task_type}
+            project = {'repo': 'example/project', 'owner': 'owner', 'bot': 'summary',
+                       'rule': 'legacy', 'builder_rules': {'openai': 'executor'}}
+            event = {'id': 1, 'event': 'labeled', 'actor': {'login': 'owner'},
+                     'label': {'name': 'aiwork:task:openai'}}
+            row = {'issue': issue, 'project': project, 'events': [event]}
+            state = {'version': 2, 'sent': [], 'active': {}, 'pending': {}, 'stopped': []}
+            selected = dispatch.plan([row], state, set(), set())['candidate']
+            self.assertEqual(selected['issue']['body'], issue['body'])
+            self.assertEqual(dispatch.label_route(project, event['label']['name']), 'executor')
+            event['actor']['login'] = 'outsider'
+            self.assertIsNone(dispatch.plan([row], state, set(), set())['candidate'])
 
     def test_project_can_add_a_type_using_configuration_only(self):
         spec = json.loads((ROOT / 'workflow/task-types.json').read_text())
@@ -120,6 +138,7 @@ class TaskTypes(unittest.TestCase):
         self.assertEqual(first_path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(first_path.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(first['status'], 'complete')
+        self.assertFalse((self.folder / '.git').exists())
         self.assertEqual(len(list((self.folder / 'tasks').iterdir())), 2)
 
     def test_each_case_is_an_independent_request(self):

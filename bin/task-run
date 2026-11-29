@@ -17,6 +17,7 @@ from _aiwork_config import data_path
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 2 * 1024 * 1024
+SCORER = 'exact-trimmed-v1'
 
 
 class TaskError(ValueError):
@@ -149,7 +150,7 @@ def baselines(paths, suite, suite_digest):
         record = read_json(path)
         require(record['version'] == 1 and record['status'] == 'complete'
                 and record['suite_digest'] == suite_digest, 'incompatible_baseline')
-        require(record['scorer'] == 'exact-trimmed-v1', 'incompatible_scorer')
+        require(record['scorer'] == SCORER, 'incompatible_scorer')
         score = grade(suite, record['cases'])
         require(type(record['score']) is int and record['score'] == score, 'invalid_total_score')
         compared.append({'model': record['model'], 'model_digest': record['model_digest'],
@@ -179,7 +180,7 @@ def evaluate(args):
     path = folder / 'result.json'
     result = {'version': 1, 'status': 'incomplete', 'model': args.model,
               'model_digest': digest(model), 'suite_digest': suite_digest,
-              'scorer': 'exact-trimmed-v1', 'cases': [], 'comparisons': comparisons}
+              'scorer': SCORER, 'cases': [], 'comparisons': comparisons}
     save(path, result)
     try:
         for case in suite['cases']:
@@ -192,6 +193,7 @@ def evaluate(args):
         save(path, result)
     except Exception as error:
         # Provider bodies, URLs and credentials must never leak into public receipts.
+        result['status'] = 'incomplete'
         result['failure'] = type(error).__name__
         save(path, result)
         print(json.dumps({'status': 'incomplete', 'result': str(path)}))
