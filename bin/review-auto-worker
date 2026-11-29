@@ -249,12 +249,21 @@ def finished_record(path, head, number):
     return None
 
 
+def auto_shield(record, head, number):
+    # 自动派的挡板：同一 head 成功交接过就不重复派。明确补派会把成功记录改写成
+    # started/失败记录，成功标记（completed_entry_exit）随记录带上，挡板不失效。
+    if not (record and type(record.get('pr')) is int and record['pr'] == number
+            and record.get('head') == head):
+        return False
+    return ((record.get('state') == 'finished' and record.get('entry_exit') == 0)
+            or record.get('completed_entry_exit') == 0)
+
+
 def completed_requests(control, requests, number):
     # Do not let one old success swallow a coalesced request for an unseen head.
     for head in requests:
         preserve_legacy(control / (head + '.json'), None, number, head)
-        record = finished_record(control / (head + '.json'), head, number)
-        if record is None or record['entry_exit'] != 0:
+        if not auto_shield(read_record(control / (head + '.json')), head, number):
             return False
     return True
 
@@ -353,8 +362,7 @@ def dispatch_attempt(settings, requests, number, directory, control, explicit=Fa
         previous = read_record(record)
         # 成功记录只挡自动派（#245 第 3 条）：可信账号贴评审标签是明确的
         # 补派请求，同一 head 已成功也要能再派；自动派仍只派一轮。
-        if ((completed := finished_record(record, head, number)) and completed['entry_exit'] == 0
-                and not explicit):
+        if auto_shield(previous, head, number) and not explicit:
             print('没事可做：同一 PR 同一 head 已交接，不重复派腿。')
             return
         if record.exists():
@@ -365,6 +373,10 @@ def dispatch_attempt(settings, requests, number, directory, control, explicit=Fa
                  'aiwork_main': subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip(),
                  'attempt': directory.name,
                  'started_at': datetime.now(timezone.utc).isoformat(), 'state': 'started'}
+        if auto_shield(previous, head, number):
+            # 明确补派改写成功记录时把成功标记带上：这一轮失败或中断后，自动派
+            # 不能把同一 head 当没交接过再派一整轮。
+            facts['completed_entry_exit'] = 0
         write_record(record, facts)
         print('Verified formal review started: ' + json.dumps(facts), flush=True, file=sys.stderr)
         result = subprocess.run(command_for(base, number, head, dispatch_family), env=env,
@@ -481,32 +493,42 @@ def label_reason(event, trusted):
     return LabelReason.DISPATCH
 
 
+def label_cursor(cursor, newest, pending):
+    # 游标只越过真正处理完的事件：没派出去的事件留在游标后面，下次扫描还能派。
+    if pending:
+        return min(pending) - 1
+    return newest if cursor is None else max(int(cursor), newest)
+
+
 def label_plan(state, events, label, trusted):
     # 同一 head 上贴一次只派一轮：一个事件号只评估一次，重复投递不再派。
+    # 没真正派出去的事件不记成已派——已派的记录由扫描层在派成功后落盘。
     cursor = state.get('cursor')
     records = state.setdefault('records', {})
     rounds = []
+    seen = set()
     ours = sorted((event for event in events
                    if event.get('event') == 'labeled'
                    and (event.get('label') or {}).get('name') == label),
                   key=lambda event: int(event['id']))
     for event in ours:
         key = str(int(event['id']))
-        if key in records or (cursor is not None and int(event['id']) <= int(cursor)):
+        if key in seen or key in records or (cursor is not None and int(event['id']) <= int(cursor)):
             continue
+        seen.add(key)
         reason = label_reason(event, trusted)
         if cursor is None and reason == LabelReason.DISPATCH:
             # 装好监听前贴的标签不追溯派，只记原因（先接监听、再贴标签）。
             reason = LabelReason.BASELINE
         number = (event.get('issue') or {}).get('number')
-        records[key] = {'reason': reason,
-                        'actor': (event.get('actor') or {}).get('login'),
-                        'number': number}
+        actor = (event.get('actor') or {}).get('login')
         if reason == LabelReason.DISPATCH:
-            rounds.append({'event_id': int(event['id']), 'number': number})
+            rounds.append({'event_id': int(event['id']), 'number': number, 'actor': actor})
+            continue
+        records[key] = {'reason': reason, 'actor': actor, 'number': number}
     ids = [int(event['id']) for event in events]
     newest = max(ids) if ids else 0
-    state['cursor'] = newest if cursor is None else max(int(cursor), newest)
+    state['cursor'] = label_cursor(cursor, newest, [spec['event_id'] for spec in rounds])
     return {'state': state, 'rounds': rounds}
 
 
@@ -536,8 +558,11 @@ def read_label_state(path):
 
 
 def label_scan(settings_path, *, api=None, run_round=None):
-    # 评审标签是派评审入口的第一种新触发：一次扫描处理完新事件，
-    # 记录先落盘再派；中断后不重复派，补救是重新贴标签（新事件）。
+    # 评审标签是派评审入口的第一种新触发：一次扫描处理完新事件。派成一个记
+    # 一个（没派成的不记成已派），一张这一轮失败不影响其余各张照常派；没派成
+    # 的事件留在游标后面，下次扫描还会派，不用重新贴标签。锁罩住整次扫描：
+    # 并发扫描不会把同一批没派成的事件派两轮。只捕 Exception——SIGINT 之类
+    # 的系统退出要照常把整次扫描停下。
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from _aiwork_config import data_path
     settings = load_settings(settings_path)
@@ -553,13 +578,28 @@ def label_scan(settings_path, *, api=None, run_round=None):
         policy, blob = main_policy(api, token, repository)
         label = review_label_name(policy)
         trusted = label_trusted_accounts(policy)
-        state = read_label_state(folder / (key + '.json'))
+        record_path = folder / (key + '.json')
+        state = read_label_state(record_path)
         events = label_fetch(api, token, repository, state.get('cursor'))
         plan = label_plan(state, events, label, trusted)
-        write_record(folder / (key + '.json'), plan['state'])
-    runner = run_round or (lambda current, spec: label_run_round(settings_path, current, spec))
-    for spec in plan['rounds']:
-        runner(settings, spec)
+        newest = max((int(event['id']) for event in events), default=0)
+        write_record(record_path, plan['state'])
+        runner = run_round or (lambda current, spec: label_run_round(settings_path, current, spec))
+        pending = [spec['event_id'] for spec in plan['rounds']]
+        for spec in plan['rounds']:
+            try:
+                runner(settings, spec)
+            except Exception as error:
+                # 对外只留事件号和异常类型名，不带路径和正文。
+                print('评审标签第 ' + str(spec['event_id']) + ' 号事件这一轮失败，'
+                      '本次扫描继续；没派成的事件不记成已派，下次扫描再派：'
+                      + type(error).__name__, flush=True)
+                continue
+            plan['state']['records'][str(spec['event_id'])] = {
+                'reason': LabelReason.DISPATCH, 'actor': spec['actor'], 'number': spec['number']}
+            pending.remove(spec['event_id'])
+            plan['state']['cursor'] = label_cursor(plan['state'].get('cursor'), newest, pending)
+            write_record(record_path, plan['state'])
     return plan
 
 

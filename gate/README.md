@@ -17,7 +17,7 @@ G3 的合格 PASS 条件见 `decide.mjs`。结论块的必填字段由 `parseRev
 | `decide.mjs` | 纯判定,不碰网络(G1–G7) |
 | `run.mjs` | 流程:每次运行把所有开着的 PR 全重算一遍(事件只是门铃)。列出开着的 PR、按 head 分组 → 先在每个 head 上占位 → 每个 head 把以它为 head 的 PR 全判一遍、合成一个结论写一次;读不全就不放行;写上的是放行,就合并该合的 PR(有可信合并请求的,或普通 PR 当前 head 干净、只有够数合格 PASS 时直接合并;见下「合并」) |
 | `main.mjs` | 接线:真实 API、`aiwork-gate` App 令牌、发 / 改检查、合并。策略路径只认 `AIWORK_POLICY_PATH` |
-| 调用方的 `.aiwork/policy.json` | 策略:判卷面、high 路径、`high_min_families`、Builder、评审 App、检查名、App ID、合并标签和谁贴的算数、直接合并的目标家数、事后抽查设置 |
+| 调用方的 `.aiwork/policy.json` | 策略:判卷面、high 路径、`high_min_families`、Builder、评审 App、检查名、App ID、合并标签和谁贴的算数、评审标签(`review_label`,用评审标签派评审的项目要配;配了必须是非空字符串)、直接合并的目标家数、事后抽查设置 |
 
 测试:`tests/test_aiwork_gate.mjs`(判定与收集)、`tests/test_aiwork_gate_run.mjs`(流程与失败处理)、
 `tests/test_aiwork_gate_main.mjs`(假 GitHub API 上真跑 `main.mjs`)、`tests/test_aiwork_gate_workflow.mjs`(workflow 形状和本仓库策略)、`tests/test_aiwork_gate_sync.mjs`(同步来源、文件交集和沿用范围)。
