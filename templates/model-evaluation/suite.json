@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "parameters": {"temperature": 0, "max_tokens": 64},
+  "cases": [
+    {"id": "arithmetic", "prompt": "只输出答案：17 + 25 = ?", "expected": "42"},
+    {"id": "instruction", "prompt": "只输出小写单词 blue，不要输出别的。", "expected": "blue"}
+  ]
+}
