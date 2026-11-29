@@ -557,7 +557,7 @@ class Orchestration(unittest.TestCase):
         result=d.plan([row],state(),set(),set())
         self.assertIsNone(result['candidate'])
         self.assertTrue(any(x['reason']==d.Reason.NOT_ISSUE for x in result['decisions']))
-        s=state();s['active']={d.subject(row):{'subject':d.subject(row),'event_id':1}}
+        s=state();s['active']={'subject':d.subject(row),'event_id':1}
         result=d.plan([row],s,set(),set())
         self.assertEqual(result['state']['active'],{},'旧状态里的 PR 占位要放掉，不能永远占坑')
         self.assertTrue(any(x['reason']==d.Reason.NOT_ISSUE for x in result['decisions']))
