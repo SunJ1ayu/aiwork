@@ -71,6 +71,33 @@ class Handoff(unittest.TestCase):
             self.assertIn('本轮已结束' if late else '已交接',output.getvalue())
             self.assertNotIn('未完成',output.getvalue())
 
+    def test_handoff_exit_code_reads_the_round_result(self):
+        # 同类一起扫：交接入口的退出码也看这一轮的结果，不把「正常返回」当成功——
+        # 提交点之后停住（entry_exit 1）按失败退出；0/2 是这一轮处理完的结果。
+        import tempfile,json,io,subprocess
+        import _aiwork_config
+        from contextlib import redirect_stdout
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory)
+            repository='example/repo'; head='a'*40
+            control=root/'review-handoffs'/(worker.hashlib.sha256(repository.encode()).hexdigest()+'-1')
+            control.mkdir(parents=True)
+            context=root/'context'; settings=root/'settings'
+            context.write_text(json.dumps({'events':[{'source':'trusted','type':'reviews.request','subject':repository+'#1','detail':json.dumps({'repository':repository,'pr':1,'head':head,'builder_family':'openai'})}]}))
+            settings.write_text(json.dumps({'checkout':directory,'programs':directory,'repository':repository,'event_source':'trusted'}))
+            for entry_exit, expected in ((1,1),(2,0),(0,0)):
+                def dispatch(command,env,timeout,locks,entry_exit=entry_exit):
+                    unit=Path(command[-1])
+                    worker.write_record(control/(head+'.json'),{'pr':1,'head':head,'state':'finished','entry_exit':entry_exit,'attempt':unit.name})
+                    return subprocess.CompletedProcess(command,0,'','')
+                with patch.object(worker.sys,'argv',['worker',str(context),str(settings)]), patch.object(_aiwork_config,'data_path',side_effect=lambda key:root/key), patch.object(worker,'run_dispatch',side_effect=dispatch), patch.object(worker,'prepare_checkout',side_effect=AssertionError('must not clone')), redirect_stdout(io.StringIO()):
+                    if expected:
+                        with self.assertRaises(SystemExit) as caught:
+                            worker.main()
+                        self.assertEqual(caught.exception.code,expected)
+                    else:
+                        worker.main()
+
     def test_early_dedup_requires_valid_success_for_every_requested_head(self):
         import tempfile
         with tempfile.TemporaryDirectory() as directory:
