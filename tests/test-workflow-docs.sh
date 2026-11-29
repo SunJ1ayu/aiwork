@@ -341,8 +341,10 @@ slug = re.sub(r'[^\w\s-]', '', heading.lower()).replace(' ', '-')
 target = 'https://github.com/SunJ1ayu/aiwork/blob/main/REVIEW-RULES.md#' + slug
 summary = (root / 'workflow/skills/summary/SKILL.md').read_text()
 delegate = (root / 'workflow/skills/delegate/SKILL.md').read_text()
+completion_standards = [line for line in delegate.splitlines() if line.startswith('- 【完成标准】')]
+assert completion_standards, '任务单必须有完成标准'
 references = [next(line for line in summary.splitlines() if line.startswith('2. 核实：')),
-              *[line for line in delegate.splitlines() if line.startswith('- 【完成标准】')]]
+              *completion_standards]
 for reference in references:
     assert target in reference, '核实和完成标准应指向实际定义标题'
     assert not any(label in reference for _, label in levels), '引用不应复述证据等级'
