@@ -94,3 +94,23 @@ test('every tier offers the entire randomized candidate pool', () => {
     assert.equal(plan.selection, 'random');
   }
 });
+
+test('「还差几家」按合格 PASS 算：交卷占满目标位、合格 PASS 不够仍要补派', () => {
+  // #242 第 3 条：缺口按已交卷家数算时，BLOCK / 需要更多信息占满目标位后
+  // review-pr --auto 一家也不派；按合格 PASS 算后仍能补派到目标家数。
+  const block = review('deepseek', 1);
+  block.body = block.body.replace('"verdict":"PASS"', '"verdict":"BLOCK"');
+  const nmi = review('moonshot', 2);
+  nmi.body = nmi.body.replace('"verdict":"PASS"', '"verdict":"NEEDS_MORE_INFO"');
+  const filled = decide({ ...facts([], ['bin/tool']), reviews: [block, nmi] }, policy).review_state;
+  assert.deepEqual([...filled.reviewed_families].sort(), ['deepseek', 'moonshot'], '两家都算已交卷');
+  assert.equal(filled.missing_target, 2, '交卷占满 code 目标位，但合格 PASS 是 0 家');
+  assert.equal(filled.target_met, false);
+  const half = decide({ ...facts([], ['bin/tool']), reviews: [review('deepseek', 1), nmi] }, policy).review_state;
+  assert.deepEqual([...half.reviewed_families].sort(), ['deepseek', 'moonshot']);
+  assert.equal(half.missing_target, 1, '一家合格 PASS、一家交卷不算凑齐目标');
+  assert.equal(half.target_met, false);
+  const done = decide({ ...facts([], ['bin/tool']), reviews: [review('deepseek', 1), review('moonshot', 2)] }, policy).review_state;
+  assert.equal(done.missing_target, 0);
+  assert.equal(done.target_met, true);
+});

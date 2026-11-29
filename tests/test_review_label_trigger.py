@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""评审标签触发：可信账号贴标签能补派、不可信不派且原因可查、同一事件只派一轮。"""
+import base64
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _no_egress  # noqa: E402,F401
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'bin'))
+loader = importlib.machinery.SourceFileLoader('label_trigger', str(ROOT / 'bin/review-auto-worker'))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+worker = importlib.util.module_from_spec(spec)
+loader.exec_module(worker)
+
+LABEL = 'aiwork:review'
+TRUSTED = {'sunj1ayu', 'sunj1ayubot'}
+POLICY = {'owner': 'SunJ1ayu', 'builders': {'builder': 'openai'},
+          'modification_rounds': {'summary_account': 'SunJ1ayuBoT'},
+          'review_label': LABEL}
+
+
+def labeled(event_id, actor='SunJ1ayuBoT', number=7, pull_request=True, state='open', label=LABEL):
+    issue = {'number': number, 'state': state}
+    if pull_request:
+        issue['pull_request'] = {'url': 'https://api.github.com/repos/example/repo/pulls/' + str(number)}
+    return {'id': event_id, 'event': 'labeled', 'actor': {'login': actor},
+            'label': {'name': label}, 'issue': issue}
+
+
+def session():
+    return type('Session', (), {'network_read': staticmethod(lambda operation: operation())})()
+
+
+def policy_api(extra=None):
+    content = base64.b64encode(json.dumps(POLICY).encode()).decode()
+    api = {'_leg_session': session(),
+           'review_token': lambda repository: 'token',
+           'github': lambda token, endpoint: (
+               {'default_branch': 'main'} if endpoint == 'repos/example/repo'
+               else {'sha': 'b' * 40, 'content': content})}
+    api.update(extra or {})
+    return api
+
+
+class LabelPlan(unittest.TestCase):
+    def test_trusted_label_dispatches_and_a_repeated_event_never_dispatches_twice(self):
+        # 可信账号贴一次只派一轮；同一事件号重复投递不派第二轮。
+        events = [labeled(10)]
+        first = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED)
+        self.assertEqual(first['rounds'], [{'event_id': 10, 'number': 7}])
+        self.assertEqual(first['state']['cursor'], 10)
+        self.assertEqual(first['state']['records']['10']['reason'], worker.LabelReason.DISPATCH)
+        again = worker.label_plan({'cursor': 5, 'records': first['state']['records']},
+                                  events, LABEL, TRUSTED)
+        self.assertEqual(again['rounds'], [], '同一事件号只派一轮')
+        self.assertEqual(again['state']['records']['10']['reason'], worker.LabelReason.DISPATCH,
+                         '已评估过的事件保持原记录，不被重复投递改写')
+
+    def test_untrusted_actor_is_recorded_and_never_dispatched(self):
+        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(11, actor='outsider')], LABEL, TRUSTED)
+        self.assertEqual(result['rounds'], [])
+        record = result['state']['records']['11']
+        self.assertEqual(record['reason'], worker.LabelReason.UNTRUSTED)
+        self.assertEqual(record['actor'], 'outsider')
+        self.assertEqual(record['number'], 7)
+
+    def test_write_code_labels_never_enter_the_review_entry(self):
+        events = [labeled(21, label='aiwork:task'), labeled(22, label='aiwork:fix:xiaomi')]
+        result = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED)
+        self.assertEqual(result['rounds'], [])
+        self.assertEqual(result['state']['records'], {}, '写代码标签不归评审入口管，也不记评审原因')
+        self.assertEqual(result['state']['cursor'], 22)
+
+    def test_review_label_on_a_plain_issue_is_not_dispatched(self):
+        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(31, pull_request=False)], LABEL, TRUSTED)
+        self.assertEqual(result['rounds'], [])
+        self.assertEqual(result['state']['records']['31']['reason'], worker.LabelReason.NOT_A_PR)
+
+    def test_closed_pull_request_is_not_dispatched(self):
+        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(32, state='closed')], LABEL, TRUSTED)
+        self.assertEqual(result['rounds'], [])
+        self.assertEqual(result['state']['records']['32']['reason'], worker.LabelReason.NOT_OPEN)
+
+    def test_first_scan_only_sets_the_baseline(self):
+        # 装好监听前贴过的标签不追溯派，但原因（含不可信）照记可查。
+        events = [labeled(41, actor='outsider'), labeled(42)]
+        result = worker.label_plan({'cursor': None, 'records': {}}, events, LABEL, TRUSTED)
+        self.assertEqual(result['rounds'], [], '装好监听前的历史标签事件不追溯派')
+        self.assertEqual(result['state']['cursor'], 42)
+        self.assertEqual(result['state']['records']['41']['reason'], worker.LabelReason.UNTRUSTED)
+        self.assertEqual(result['state']['records']['42']['reason'], worker.LabelReason.BASELINE)
+        follow = worker.label_plan(result['state'], [labeled(43)], LABEL, TRUSTED)
+        self.assertEqual(follow['rounds'], [{'event_id': 43, 'number': 7}])
+
+    def test_trust_and_label_name_come_only_from_the_main_policy(self):
+        self.assertEqual(worker.label_trusted_accounts(POLICY), TRUSTED)
+        owner_only = dict(POLICY)
+        owner_only.pop('modification_rounds')
+        self.assertEqual(worker.label_trusted_accounts(owner_only), {'sunj1ayu'})
+        self.assertEqual(worker.review_label_name(POLICY), LABEL)
+        with self.assertRaisesRegex(ValueError, 'review_label'):
+            worker.review_label_name({'owner': 'SunJ1ayu'})
+
+
+class ExplicitRounds(unittest.TestCase):
+    def settings(self, root):
+        return {'checkout': str(root), 'programs': str(root),
+                'repository': 'example/repo', 'event_source': 'trusted'}
+
+    def run_attempt(self, root, control, requests, explicit, head):
+        directory = root / 'attempt'
+        directory.mkdir(exist_ok=True)
+        calls = []
+        api = policy_api({'pr_state': lambda token, number, repository: (
+                              {'head': {'sha': head}, 'user': {'login': 'builder'}}),
+                          'read_dispatch_state': lambda repository, number, family: (
+                              {'head': head, 'policy_sha': 'b' * 40,
+                               'gate': {'summary': '✅ G1 CI 绿'}, 'excluded': ['openai']}),
+                          'redact': lambda text: text})
+        with patch.dict(os.environ), \
+             patch.object(worker, 'prepare_checkout', return_value=root), \
+             patch.object(worker.runpy, 'run_path', return_value=api), \
+             patch.object(worker.subprocess, 'check_output', return_value='commit\n'), \
+             patch.object(worker.subprocess, 'run',
+                          side_effect=lambda *args, **kwargs: calls.append(args)
+                          or subprocess.CompletedProcess(args[0], 0, '{}', '')):
+            worker.dispatch_attempt(self.settings(root), requests, 1, directory, control,
+                                    explicit=explicit)
+        return calls
+
+    def test_trusted_label_can_redispatch_a_head_with_a_success_record(self):
+        # #245 第 3 条：成功记录只挡自动派；可信账号明确要求补派时，同一 head 已成功也要再派。
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            control = root / 'control'
+            control.mkdir()
+            head = 'a' * 40
+            worker.write_record(control / (head + '.json'),
+                                {'pr': 1, 'head': head, 'state': 'finished',
+                                 'entry_exit': 0, 'attempt': 'previous'})
+            calls = self.run_attempt(root, control, None, True, head)
+            self.assertEqual(len(calls), 1, '明确要求补派时，同一 head 已成功也要再派')
+
+    def test_handoff_still_dispatches_and_auto_rounds_only_run_once(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            control = root / 'control'
+            control.mkdir()
+            head = 'a' * 40
+            calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
+            self.assertEqual(len(calls), 1, '执行方交接照常能派')
+            worker.write_record(control / (head + '.json'),
+                                {'pr': 1, 'head': head, 'state': 'finished',
+                                 'entry_exit': 0, 'attempt': 'previous'})
+            calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
+            self.assertEqual(calls, [], '自动派仍只派一轮')
+
+
+class ScanRecords(unittest.TestCase):
+    def test_scan_records_why_a_label_was_not_dispatched(self):
+        # 不派的原因落在评审机的记录里能查；派过的事件再扫不重复派。
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            settings_path = root / 'settings.json'
+            settings_path.write_text(json.dumps(
+                {'checkout': str(root), 'programs': str(root),
+                 'repository': 'example/repo', 'event_source': 'trusted'}))
+            # 真实 API 新事件在前；旧事件在后（翻到游标为止）。
+            events = [labeled(52), labeled(51, actor='outsider')]
+            api = policy_api({'github_items': lambda token, endpoint: iter(events)})
+            rounds = []
+            with patch('_aiwork_config.data_path', side_effect=lambda name: root / 'data' / name):
+                worker.label_scan(settings_path, api=api,
+                                  run_round=lambda settings, spec: rounds.append(spec))
+                self.assertEqual(rounds, [], '装好监听前的历史标签事件不追溯派')
+                record_path = root / 'data' / 'review-labels' / (
+                    hashlib.sha256(b'example/repo').hexdigest() + '.json')
+                saved = json.loads(record_path.read_text())
+                self.assertEqual(saved['records']['51']['reason'], worker.LabelReason.UNTRUSTED,
+                                 '不可信账号贴标签不派，原因记在评审机的记录里')
+                self.assertEqual(saved['records']['52']['reason'], worker.LabelReason.BASELINE)
+                events.insert(0, labeled(53))
+                rounds.clear()
+                worker.label_scan(settings_path, api=api,
+                                  run_round=lambda settings, spec: rounds.append(spec))
+                self.assertEqual(rounds, [{'event_id': 53, 'number': 7}])
+                rounds.clear()
+                worker.label_scan(settings_path, api=api,
+                                  run_round=lambda settings, spec: rounds.append(spec))
+                self.assertEqual(rounds, [], '同一事件号只派一轮')
+
+
+if __name__ == '__main__':
+    unittest.main()

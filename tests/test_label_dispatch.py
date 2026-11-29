@@ -531,22 +531,41 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(d.plan(rows, saved, set(), set(), 3)['state']['active'], {})
 
     def test_pagination_and_pr_fix_observation(self):
+        # #245 第 17 条：issues 列表混着 PR，写代码标签打在 PR 上不派活。
         backend=d.Backend({'projects':[PROJECT]})
         pr={'number':1,'state':'open','labels':[{'name':FIX}],'pull_request':{}}
         unrelated={'number':2,'state':'open','labels':[{'name':'help wanted'}]}
+        issue={'number':3,'state':'open','labels':[{'name':FIX}]}
         calls=[]
         def api(project,path):
             calls.append(path)
             if path.startswith(d.ISSUES_ROUTE+'?'):
-                return ([unrelated] * 100 if '&page=1' in path else [pr])
-            return [event(1,label=FIX)]
+                return ([unrelated] * 100 if '&page=1' in path else [pr,issue])
+            return [event(3,label=FIX)]
         backend.api=api
         rows=backend.observe(state())
-        self.assertEqual(len(rows),1)
+        self.assertEqual({r['issue']['number'] for r in rows},{3},'PR 上的派活标签不进派活')
         self.assertTrue(any('page=2' in path for path in calls))
+        self.assertFalse(any(d.issue_path(1, d.EVENTS_SUFFIX) in path for path in calls))
         self.assertFalse(any(d.issue_path(2, d.EVENTS_SUFFIX) in path for path in calls))
         self.assertIsNotNone(d.plan(rows,state(),set(),set())['candidate'])
         self.assertTrue(all('per_page=100' in path for path in calls))
+
+    def test_plan_rejects_a_pr_row_even_from_persisted_state(self):
+        row=item(1,[event(1,label=FIX)],(FIX,))
+        row['issue']['pull_request']={}
+        result=d.plan([row],state(),set(),set())
+        self.assertIsNone(result['candidate'])
+        self.assertTrue(any(x['reason']==d.Reason.NOT_ISSUE for x in result['decisions']))
+        s=state();s['active']={d.subject(row):{'subject':d.subject(row),'event_id':1}}
+        result=d.plan([row],s,set(),set())
+        self.assertEqual(result['state']['active'],{},'旧状态里的 PR 占位要放掉，不能永远占坑')
+        self.assertTrue(any(x['reason']==d.Reason.NOT_ISSUE for x in result['decisions']))
+
+    def test_review_label_is_not_a_write_code_label(self):
+        self.assertIsNone(d.label_kind('aiwork:review'))
+        self.assertIsNone(d.label_kind('aiwork:review:xiaomi'))
+        self.assertEqual(d.label_kind(TASK),'aiwork:task')
 
     def test_hub_query_treats_unknown_and_queued_as_busy(self):
         with tempfile.TemporaryDirectory() as td:

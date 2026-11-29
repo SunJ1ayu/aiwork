@@ -499,7 +499,8 @@ test('派发桥真跑共享 GitHub 读取、默认分支策略、分页和关卡
     assert.deepEqual(state.pass_families,['deepseek']);
     assert.deepEqual(state.reviewed_families,['deepseek','moonshot']);
     assert.deepEqual(state.excluded.sort(),['anthropic','openai']);
-    assert.equal(state.target_met,true);
+    assert.equal(state.missing_target,1,'「还差几家」按合格 PASS 算：BLOCK 交卷不占目标位');
+    assert.equal(state.target_met,false);
     assert.ok(gh.log.some(r=>r.url.endsWith('ref=develop')));
     assert.ok(gh.log.some(r=>r.url.includes('page=2')));
     assert.ok(gh.log.every(r=>r.auth==='Bearer read_token' && r.userAgent==='aiwork-gate'));
