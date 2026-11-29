@@ -68,6 +68,17 @@ class TaskTypes(unittest.TestCase):
         return subprocess.run([str(ENTRY), *map(str, args)], env=self.env,
                               text=True, capture_output=True, timeout=15, cwd=self.folder)
 
+    def assert_input_refused(self, result, previous_records=()):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.requests)
+        self.assertEqual(set((self.folder / 'tasks').glob('*/result.json')), set(previous_records))
+        planned = self.run_cli('plan', '--type', 'model-evaluation')
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        stop = json.loads(planned.stdout)['stop']
+        self.assertIn('输入校验失败', stop)
+        self.assertIn('不留记录', stop)
+        self.assertIn('不发请求', stop)
+
     def evaluate(self, model='first', *extra):
         result = self.run_cli('evaluate', '--settings', self.settings,
                               '--suite', self.suite, '--model', model, *extra)
@@ -153,13 +164,12 @@ class TaskTypes(unittest.TestCase):
         first_path, first = self.evaluate()
         self.requests.clear()
         for change in ({'suite_digest': 'different'}, {'score': 99}, {'status': 'incomplete'},
-                       {'cases': []}):
+                       {'cases': []}, {'scorer': 'other'}):
             with self.subTest(change=change):
                 bad = self.write('bad.json', dict(first, **change))
                 result = self.run_cli('evaluate', '--settings', self.settings,
                     '--suite', self.suite, '--model', 'first', '--baseline', bad)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(self.requests)
+                self.assert_input_refused(result, [first_path])
 
     def test_multi_case_baseline_can_exceed_the_single_response_limit(self):
         import importlib.machinery
@@ -192,6 +202,9 @@ class TaskTypes(unittest.TestCase):
         self.assertEqual(len(artifacts), 1)
         self.assertEqual(json.loads(artifacts[0].read_text())['status'], 'incomplete')
         self.assertNotIn('PRIVATE', artifacts[0].read_text())
+        planned = self.run_cli('plan', '--type', 'model-evaluation')
+        self.assertIn('调用或评分失败', json.loads(planned.stdout)['stop'])
+        self.assertIn('未完成记录', json.loads(planned.stdout)['stop'])
 
     def test_unsafe_settings_or_missing_credentials_never_make_requests(self):
         for mutation in ('permissions', 'credentials', 'endpoint', 'model'):
@@ -208,8 +221,13 @@ class TaskTypes(unittest.TestCase):
                     file.chmod(0o644)
                 result = self.run_cli('evaluate', '--settings', file,
                                      '--suite', self.suite, '--model', 'first')
-                self.assertNotEqual(result.returncode, 0)
-                self.assertFalse(self.requests)
+                self.assert_input_refused(result)
+
+    def test_bad_suite_input_is_refused_without_run_record(self):
+        self.suite.write_text('{invalid JSON')
+        result = self.run_cli('evaluate', '--settings', self.settings,
+                             '--suite', self.suite, '--model', 'first')
+        self.assert_input_refused(result)
 
 
 if __name__ == '__main__':
