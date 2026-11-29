@@ -25,6 +25,8 @@ G3 的合格 PASS 条件见 `decide.mjs`。结论块的必填字段由 `parseRev
 
 ## 评审分档与派发
 
+本节定义 PR 型任务；无文件改动的任务是否评审及使用哪档由 [项目选用的任务类型](../docs/task-types.md) 定义。
+
 项目 main 的 `.aiwork/policy.json` 中 `review_dispatch` 定义派发策略；`gate/review-plan.mjs` 同时供关卡和 `review-pr --auto` 使用。字段：`minimum_families` 是 G3 底线；`targets` 按 `documentation`、`code`、`high` 给出目标家族数；`documentation_paths` 是普通说明文档 glob，判卷面匹配优先按代码算；`candidates` 是所有档位共用的候选腿，`selection: "random"` 要求排除作者及执行方家族、已交卷家族，再按家族等概率洗牌，前面的补足目标，余下的是有序备用。high 优先于其他档位，底线仍由 `high_min_families` 定义。`review-pr --auto` 同时启动所缺目标家数；每家结束后重新读关卡，只有未达目标家数的合格 PASS 空位才补派（「还差几家」按合格 PASS 算），补派与尚在跑的腿并行，合格 PASS 凑够目标后不再启动。BLOCK、需要更多信息也是完整交卷，不占目标位，也不因未达 PASS 底线无限补腿。每轮启动前在 PR 普通评论公开 head、策略版本、抽选结果和备用顺序，结束后更新该评论，仅包含实际启动的腿及关卡确认结果；中途停止时公开停止状态和派发停止原因，不推断单腿结果，不写单腿失败原因、类别或日志原文；这份记录不作为评审结论。PR 在派发器收尾前被关卡按这个 head 合并时（直接合并或按合并标签），这一轮按成功收尾；只有读不到关卡状态、head 或策略变化、或者因别的原因关闭时才停止。公开内容只从已知事实的固定字段生成，再过隐私检查；完整诊断留在本机。公开记录检查或发布失败仅记本机日志，不影响评审和补派。未配置 `review_dispatch` 的项目保留原有关卡行为，自动派发拒绝猜测候选或目标。旧的 `order`、`high_only` 字段不再接受，接入项目需在自己的策略 PR 中迁移。
 
 工具用法见 README「Review commands」；汇总读取 PR 上的公开派发记录，本地诊断不作为公开记录的一部分。关卡摘要显示目标与底线：底线参与 G3 / G6，目标家数和当前 head 的记录白名单只决定普通 PR 能否由关卡直接合并（见「合并」），不改变放行底线；其他规则不变。隔离保障链的推导和漏项检查见 `tests/test_aiwork_gate_workflow.mjs`。
@@ -32,6 +34,8 @@ G3 的合格 PASS 条件见 `decide.mjs`。结论块的必填字段由 `parseRev
 `decide.mjs` 的 `review_state` 是派发器消费的机器状态：底线是否满足、已排除家族、完整已交卷家族、合格 PASS 家族及按合格 PASS 算的目标缺口均在那里定义。派发桥只读取默认分支策略、收集事实并转交该状态；Python 只按状态选择下一条腿，不计算评审资格或底线。派发桥仅在选择腿的排除集合中加入实际执行方；关卡返回的作者、评审资格、底线及原文保持原样。读取桥与关卡入口共用 `github.mjs`，配置仍由入口环境提供。
 
 ## 修改轮数显示
+
+本节适用于 PR 型任务；其他类型的验收和停的条件见 [任务类型入口](../docs/task-types.md)。
 
 项目可在策略中配置 `modification_rounds`，其中可选的 `limit` 是正整数覆盖值（省略时的上限来源见下段），`summary_account` 是汇总账号，不能兼任评审机器人或合并申请人（含业主）。汇总账号也不能兼任 Builder，依据见 [业主决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-6888714838)。接入项目升级共享关卡前，先将汇总账号移出执行方名单。未配置时，关卡输出和行为保持原样。aiwork 启用此项；其他项目要用时修改自己的策略。
 
@@ -256,6 +260,8 @@ Actions 被关、environment 等审批、检出/API 失败时，定时任务也�
 查不到就按 G8 失败。
 
 ## 执行方登记
+
+这里登记能以可信身份改代码或交 PR 评审的家族；待测模型的设置入口见 [任务类型入口](../docs/task-types.md)，测评登记不授予构建或评审身份。
 
 aiwork 的执行方登记只在 [`.aiwork/policy.json` 的 `builders`](../.aiwork/policy.json)：键是构建机器人登录名，值含 `family`（家族）和 `role`（本机 `apps/<role>.env` 的角色名）。结构化登记的格式约束唯一定义在 [共享格式定义](../.aiwork/builder-schema.json)。[Python 配置读取器](../bin/_aiwork_config.py) 和 [关卡读取器](builders.mjs) 解释这份定义；[直接比对测试](../tests/test_aiwork_gate_workflow.mjs) 对同一批边界输入实际执行两种语言，不靠两个独立的样例测试声称一致。
 

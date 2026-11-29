@@ -1,0 +1,229 @@
+#!/bin/sh
+"""exec" "$(/usr/bin/dirname "$(/bin/realpath "$0")")/_python" "$0" "$@"
+Resolve task types or run fixed, tool-free model evaluations. See docs/task-types.md."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+from _aiwork_config import data_path
+
+ROOT = Path(__file__).resolve().parents[1]
+LIMIT = 2 * 1024 * 1024
+SCORER = 'exact-trimmed-v1'
+
+
+class TaskError(ValueError):
+    pass
+
+
+def require(condition, message):
+    if not condition:
+        raise TaskError(message)
+
+
+def read_json(path, limit=LIMIT):
+    with Path(path).open('rb') as stream:
+        data = stream.read(limit + 1)
+    require(len(data) <= limit, 'input_too_large')
+    return json.loads(data)
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                    separators=(',', ':')).encode()).hexdigest()
+
+
+def plan(path, name):
+    config = read_json(path)
+    require(config['version'] == 1, 'unsupported_type_version')
+    selected = config['types'][name]
+    require(set(selected) == {'stages', 'inputs', 'outputs', 'acceptance', 'stop', 'review'},
+            'invalid_task_type')
+    require(isinstance(selected['stages'], list) and selected['stages'], 'missing_stages')
+    require(len(set(selected['stages'])) == len(selected['stages']), 'duplicate_stages')
+    definitions = {stage: config['stages'][stage] for stage in selected['stages']}
+    for field in ('inputs', 'outputs', 'acceptance', 'stop'):
+        require(isinstance(selected[field], str) and selected[field].strip(), 'missing_' + field)
+    require(selected['review'] is None or (isinstance(selected['review'], dict)
+            and set(selected['review']) == {'tier', 'entry'}
+            and all(isinstance(v, str) and v for v in selected['review'].values())),
+            'invalid_review')
+    return dict(selected, id=name, stage_definitions=definitions)
+
+
+def load_suite(path):
+    suite = read_json(path)
+    require(set(suite) == {'version', 'cases', 'parameters'} and suite['version'] == 1,
+            'invalid_suite')
+    require(isinstance(suite['cases'], list) and suite['cases'], 'empty_suite')
+    ids = set()
+    for case in suite['cases']:
+        require(isinstance(case, dict) and set(case) == {'id', 'prompt', 'expected'},
+                'invalid_case')
+        require(all(isinstance(v, str) and v.strip() for v in case.values()), 'empty_case')
+        require(case['id'] not in ids, 'duplicate_case')
+        ids.add(case['id'])
+    params = suite['parameters']
+    require(set(params) == {'temperature', 'max_tokens'} and type(params['temperature']) in (int, float)
+            and 0 <= params['temperature'] <= 2 and type(params['max_tokens']) is int
+            and 0 < params['max_tokens'] <= 100000, 'invalid_parameters')
+    return suite
+
+
+def model_setting(path, name):
+    path = Path(path)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600, 'settings_must_be_owned_private_file')
+    require(path.parent.stat().st_mode & 0o077 == 0, 'settings_parent_must_be_private')
+    settings = read_json(path)
+    require(set(settings) == {'models', 'timeout_seconds'}, 'invalid_settings')
+    timeout = settings['timeout_seconds']
+    require(type(timeout) is int and 0 < timeout <= 600, 'invalid_timeout')
+    model = settings['models'][name]
+    require(set(model) == {'endpoint', 'model', 'token_env'}, 'invalid_model_setting')
+    require(all(isinstance(v, str) and v.strip() for v in model.values()), 'empty_model_setting')
+    endpoint = urllib.parse.urlsplit(model['endpoint'])
+    require(endpoint.hostname and not endpoint.username and not endpoint.password
+            and not endpoint.query and not endpoint.fragment and
+            (endpoint.scheme == 'https' or (endpoint.scheme == 'http' and
+             endpoint.hostname in ('127.0.0.1', '::1', 'localhost'))), 'unsafe_endpoint')
+    require(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', model['token_env']), 'invalid_token_variable')
+    token = os.environ.get(model['token_env'], '')
+    require(token and '\n' not in token and '\r' not in token, 'missing_or_invalid_credential')
+    return model, token, timeout
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_args, **_kwargs):
+        raise TaskError('endpoint_redirect_refused')
+
+
+def infer(model, token, timeout, prompt, parameters):
+    # Only text crosses this boundary: no CLI agent, tools, history, expected answer or local files.
+    request = urllib.request.Request(model['endpoint'], data=json.dumps(dict(
+        parameters, model=model['model'], messages=[{'role': 'user', 'content': prompt}]
+    )).encode(), headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token},
+        method='POST')
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(request, timeout=timeout) as response:
+        raw = response.read(LIMIT + 1)
+    require(len(raw) <= LIMIT, 'response_too_large')
+    choices = json.loads(raw)['choices']
+    require(isinstance(choices, list) and len(choices) == 1, 'invalid_choices')
+    choice = choices[0]
+    require(choice['finish_reason'] == 'stop', 'unfinished_response')
+    message = choice['message']
+    require(not message.get('tool_calls') and not message.get('function_call'), 'tool_response_refused')
+    content = message['content']
+    require(isinstance(content, str), 'non_text_response')
+    return content
+
+
+def case_score(source, output):
+    return int(output.strip() == source['expected'].strip())
+
+
+def grade(suite, cases):
+    require(isinstance(cases, list) and len(cases) == len(suite['cases']), 'incomplete_cases')
+    score = 0
+    for source, result in zip(suite['cases'], cases):
+        require(set(result) == {'id', 'output', 'score'} and result['id'] == source['id']
+                and isinstance(result['output'], str), 'invalid_case_result')
+        expected = case_score(source, result['output'])
+        require(type(result['score']) is int and result['score'] == expected, 'invalid_case_score')
+        score += expected
+    return score
+
+
+def baselines(paths, suite, suite_digest):
+    compared = []
+    for path in paths:
+        # A result contains one bounded output per case, plus comparison metadata.
+        record = read_json(path, LIMIT * (len(suite['cases']) + 2))
+        require(record['version'] == 1 and record['status'] == 'complete'
+                and record['suite_digest'] == suite_digest, 'incompatible_baseline')
+        require(record['scorer'] == SCORER, 'incompatible_scorer')
+        score = grade(suite, record['cases'])
+        require(type(record['score']) is int and record['score'] == score, 'invalid_total_score')
+        compared.append({'model': record['model'], 'model_digest': record['model_digest'],
+                         'score': score, 'result_digest': digest(record)})
+    return compared
+
+
+def save(path, value):
+    # A fixed private directory is allocated once per run; no other run writes it.
+    with tempfile.NamedTemporaryFile(mode='w', dir=path.parent, delete=False) as stream:
+        json.dump(value, stream, ensure_ascii=False, indent=2)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+        temporary = Path(stream.name)
+    temporary.replace(path)
+
+
+def evaluate(args):
+    suite = load_suite(args.suite)
+    suite_digest = digest(suite)
+    comparisons = baselines(args.baseline, suite, suite_digest)
+    model, token, timeout = model_setting(args.settings, args.model)
+    tasks = data_path('tasks')
+    tasks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix='model-evaluation-', dir=tasks))
+    path = folder / 'result.json'
+    result = {'version': 1, 'status': 'incomplete', 'model': args.model,
+              'model_digest': digest(model), 'suite_digest': suite_digest,
+              'scorer': SCORER, 'cases': [], 'comparisons': comparisons}
+    save(path, result)
+    try:
+        for case in suite['cases']:
+            output = infer(model, token, timeout, case['prompt'], suite['parameters'])
+            result['cases'].append({'id': case['id'], 'output': output,
+                'score': case_score(case, output)})
+            save(path, result)
+        result['score'] = grade(suite, result['cases'])
+        result['status'] = 'complete'
+        save(path, result)
+    except Exception as error:
+        # Provider bodies, URLs and credentials must never leak into public receipts.
+        result['status'] = 'incomplete'
+        result['failure'] = type(error).__name__
+        save(path, result)
+        print(json.dumps({'status': 'incomplete', 'result': str(path)}))
+        return 1
+    print(json.dumps({'status': 'complete', 'result': str(path), 'score': result['score']}))
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Task types and fixed model evaluation')
+    commands = parser.add_subparsers(dest='command', required=True)
+    planning = commands.add_parser('plan')
+    planning.add_argument('--types', type=Path, default=ROOT / 'workflow/task-types.json')
+    planning.add_argument('--type', default='pull-request')
+    evaluation = commands.add_parser('evaluate')
+    evaluation.add_argument('--settings', type=Path, required=True)
+    evaluation.add_argument('--suite', type=Path, required=True)
+    evaluation.add_argument('--model', required=True)
+    evaluation.add_argument('--baseline', type=Path, action='append', default=[])
+    args = parser.parse_args()
+    try:
+        if args.command == 'plan':
+            print(json.dumps(plan(args.types, args.type), ensure_ascii=False))
+            return 0
+        return evaluate(args)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        print('task-run: input or configuration refused (' + type(error).__name__ + ')', file=sys.stderr)
+        return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

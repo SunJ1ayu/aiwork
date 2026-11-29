@@ -1,10 +1,10 @@
 # aiwork
 
-Multi-model implementation and PR review tooling.
+aiwork 要能服务多个项目、多种任务，写代码只是其中一种；派活的环节按任务组合，由 agent 读项目规矩来拼，系统只硬挡代价大的错。业主在 Claude App 里拍板，其余交给 Agent。
 
 评审与修复规则见 [REVIEW-RULES.md](https://github.com/SunJ1ayu/aiwork/blob/main/REVIEW-RULES.md)，项目已接受风险见项目 main 的
 `.aiwork/accepted-risks.md`，正式评审与合并条件见项目关卡策略。
-任务的操作步骤见 [workflow/CLAUDE.md](workflow/CLAUDE.md)；工具用法在 `workflow/skills/`。
+任务类型与环节见 [任务类型入口](docs/task-types.md)，操作步骤见 [workflow/CLAUDE.md](workflow/CLAUDE.md)；工具用法在 `workflow/skills/`。
 `~/CLAUDE.md` 和 `~/.claude/skills/delegate` 是由 `bin/sync-workflow-docs` 管理的部署副本。
 
 GitHub `main` 是 aiwork 的源码准本。改动流程见 [workflow/CLAUDE.md](workflow/CLAUDE.md#一个任务的走法)；本机资料的存放位置见[「本机设置」](#本机设置)。
