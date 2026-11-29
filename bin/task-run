@@ -29,10 +29,10 @@ def require(condition, message):
         raise TaskError(message)
 
 
-def read_json(path):
+def read_json(path, limit=LIMIT):
     with Path(path).open('rb') as stream:
-        data = stream.read(LIMIT + 1)
-    require(len(data) <= LIMIT, 'input_too_large')
+        data = stream.read(limit + 1)
+    require(len(data) <= limit, 'input_too_large')
     return json.loads(data)
 
 
@@ -147,7 +147,8 @@ def grade(suite, cases):
 def baselines(paths, suite, suite_digest):
     compared = []
     for path in paths:
-        record = read_json(path)
+        # A result contains one bounded output per case, plus comparison metadata.
+        record = read_json(path, LIMIT * (len(suite['cases']) + 2))
         require(record['version'] == 1 and record['status'] == 'complete'
                 and record['suite_digest'] == suite_digest, 'incompatible_baseline')
         require(record['scorer'] == SCORER, 'incompatible_scorer')

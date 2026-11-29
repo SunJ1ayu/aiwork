@@ -161,6 +161,25 @@ class TaskTypes(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.requests)
 
+    def test_multi_case_baseline_can_exceed_the_single_response_limit(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('task_run', str(ENTRY))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(ROOT / 'bin'))
+        loader.exec_module(module)
+        suite = json.loads(self.suite.read_text())
+        suite['cases'] = [dict(suite['cases'][0], id=str(i)) for i in range(6)]
+        record = {'version': 1, 'status': 'complete', 'suite_digest': module.digest(suite),
+                  'scorer': module.SCORER, 'model': 'fixture', 'model_digest': 'fixture',
+                  'score': 0, 'cases': [{'id': str(i), 'output': 'x' * 400000, 'score': 0}
+                                       for i in range(6)]}
+        baseline = self.write('large-result.json', record)
+        self.assertGreater(baseline.stat().st_size, module.LIMIT)
+        result = module.baselines([baseline], suite, module.digest(suite))
+        self.assertEqual(result[0]['score'], 0)
+
     def test_errors_leave_incomplete_evidence_without_private_diagnostics(self):
         data = json.loads(self.settings.read_text())
         data['models']['first']['model'] = 'broken'
