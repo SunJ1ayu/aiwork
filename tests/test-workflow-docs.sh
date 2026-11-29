@@ -134,14 +134,25 @@ check "W4: review-pr 从更新过的共享检出跑，合并后同步工作流�
 grep -q '不改考卷让自己及格' "$SOURCE/CLAUDE.md" \
   && grep -q '不信执行腿的自述' "$SOURCE/CLAUDE.md"
 check "W4: 保留判据核实与收货方法" $?
-grep -q 'PR 任务单' "$SOURCE/skills/delegate/SKILL.md" \
-  && grep -q '派 PR 任务的任务单格式' "$SOURCE/skills/delegate/SKILL.md" \
+python3 - "$ROOT" <<'PY_TYPES'
+import json
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+types = json.loads((root / 'workflow/task-types.json').read_text())['types']
+delegate = (root / 'workflow/skills/delegate/SKILL.md').read_text()
+assert '按任务类型' in delegate, '任务单入口应按类型分写'
+for name in types:
+    assert f'### {name} 任务单' in delegate, f'{name} 缺少任务单格式'
+PY_TYPES
+task_templates_status=$?
+[[ "$task_templates_status" -eq 0 ]] \
   && ! grep -q -- '--receive' "$SOURCE/skills/delegate/SKILL.md" \
   && ! grep -q 'delegate-codex' "$SOURCE/skills/delegate/SKILL.md" \
   && ! grep -q 'redcheck' "$SOURCE/skills/delegate/SKILL.md" \
   && ! grep -q -- '--no-track' "$SOURCE/skills/delegate/SKILL.md" \
   && ! grep -q -- '--track' "$SOURCE/skills/delegate/SKILL.md"
-check "W4: 任务单只留 PR 任务单格式，不再写旧委托入口" $?
+check "W4: 任务单按已定义类型分写，不再写旧委托入口" $?
 grep -q '~/.config/aiwork/' "$SOURCE/CLAUDE.md" \
   && grep -q 'README「本机设置」' "$SOURCE/CLAUDE.md" \
   && grep -q '里面有哪些东西见 aiwork 仓库 bin/_aiwork_config.py 的登记表' "$SOURCE/CLAUDE.md" \
@@ -331,7 +342,7 @@ target = 'https://github.com/SunJ1ayu/aiwork/blob/main/REVIEW-RULES.md#' + slug
 summary = (root / 'workflow/skills/summary/SKILL.md').read_text()
 delegate = (root / 'workflow/skills/delegate/SKILL.md').read_text()
 references = [next(line for line in summary.splitlines() if line.startswith('2. 核实：')),
-              next(line for line in delegate.splitlines() if line.startswith('- 【完成标准】'))]
+              *[line for line in delegate.splitlines() if line.startswith('- 【完成标准】')]]
 for reference in references:
     assert target in reference, '核实和完成标准应指向实际定义标题'
     assert not any(label in reference for _, label in levels), '引用不应复述证据等级'
