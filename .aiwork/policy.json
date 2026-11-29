@@ -28,6 +28,7 @@
   ],
   "reviewer_bot": "aiwork-review[bot]",
   "merge_label": "aiwork:merge",
+  "review_label": "aiwork:review",
   "merge_requesters": [],
   "ci": {
     "workflow_path": ".github/workflows/ci.yml",

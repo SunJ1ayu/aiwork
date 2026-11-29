@@ -83,6 +83,7 @@ HUB_EVENTS_ROUTE = '/v1/events'
 class Reason:
     OWNER_STOP = 'owner_stop'
     ISSUE_CLOSED = 'issue_closed'
+    NOT_ISSUE = 'not_an_issue'
     LABEL_REMOVED = 'trusted_label_removed'
     WAITING = 'waiting_for_running_round'
     CLOSED = 'closed'
@@ -143,6 +144,12 @@ def actor(event):
     return (event.get('actor') or {}).get('login','').lower()
 
 
+def on_pull_request(issue):
+    # GitHub 的 issues 列表混着 PR（#245 第 17 条）：写代码的派活标签打在
+    # PR 上，不会被当成派活。
+    return 'pull_request' in issue
+
+
 def trusted_accounts(project):
     return {project[k].lower() for k in ('owner','bot')}
 
@@ -198,6 +205,7 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE):
                  e['label']['name']==active_label and actor(e) in trusted and
                  int(e['id'])>int(slot['event_id'])]
         release=(Release(Reason.OWNER_STOP,True) if name in stops else
+                 Release(Reason.NOT_ISSUE) if on_pull_request(row['issue']) else
                  Release(Reason.ISSUE_CLOSED) if row['issue']['state']=='closed' else
                  Release(Reason.LABEL_REMOVED) if removed else None)
         if release:
@@ -217,7 +225,8 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE):
         for label in sorted({e['label']['name'] for e in events}):
             matching=[e for e in events if e['label']['name']==label]
             e=matching[-1]; eid=int(e['id']); key=event_key(row['project']['repo'],eid)
-            reason=(Reason.CLOSED if row['issue']['state']!='open' else
+            reason=(Reason.NOT_ISSUE if on_pull_request(row['issue']) else
+                    Reason.CLOSED if row['issue']['state']!='open' else
                     Reason.LABEL_ABSENT if label not in present or e['event']!='labeled' else
                     Reason.UNTRUSTED if actor(e) not in trusted else
                     Reason.UNROUTED if not label_route(row['project'], label) else None)
@@ -324,6 +333,8 @@ class Backend:
             issues={}
             # Discover labels independently of configured routes, including misspelled families.
             for issue in self.pages(project, ISSUES_ROUTE + '?state=open'):
+                if on_pull_request(issue):
+                    continue  # PR 不派写代码活；评审标签走评审入口，不走这里。
                 if any(label_kind(label['name']) for label in issue['labels']):
                     issues[issue['number']] = issue
             for active in upgraded(state)['active'].values():
