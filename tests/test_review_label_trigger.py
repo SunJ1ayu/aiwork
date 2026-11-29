@@ -55,14 +55,20 @@ def policy_api(extra=None):
 
 class LabelPlan(unittest.TestCase):
     def test_trusted_label_dispatches_and_a_repeated_event_never_dispatches_twice(self):
-        # 可信账号贴一次只派一轮；同一事件号重复投递不派第二轮。
+        # 可信账号贴一次只派一轮；没派成的事件不记成已派（下次扫描还能派），
+        # 派成后按事件号去重，同一事件号重复投递不派第二轮。
         events = [labeled(10)]
         first = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED)
-        self.assertEqual(first['rounds'], [{'event_id': 10, 'number': 7}])
-        self.assertEqual(first['state']['cursor'], 10)
-        self.assertEqual(first['state']['records']['10']['reason'], worker.LabelReason.DISPATCH)
-        again = worker.label_plan({'cursor': 5, 'records': first['state']['records']},
-                                  events, LABEL, TRUSTED)
+        self.assertEqual(first['rounds'],
+                         [{'event_id': 10, 'number': 7, 'actor': 'SunJ1ayuBoT'}])
+        self.assertEqual(first['state']['records'], {}, '没真正派出去的事件不记成已派')
+        self.assertEqual(first['state']['cursor'], 9, '游标停在没派成的事件后面，下次扫描还能派')
+        twice = worker.label_plan({'cursor': 5, 'records': {}},
+                                  [labeled(10), labeled(10)], LABEL, TRUSTED)
+        self.assertEqual(len(twice['rounds']), 1, '同一次扫描里重复投递同一事件也只派一轮')
+        done = {'cursor': 9, 'records': {'10': {'reason': worker.LabelReason.DISPATCH,
+                                               'actor': 'SunJ1ayuBoT', 'number': 7}}}
+        again = worker.label_plan(done, events, LABEL, TRUSTED)
         self.assertEqual(again['rounds'], [], '同一事件号只派一轮')
         self.assertEqual(again['state']['records']['10']['reason'], worker.LabelReason.DISPATCH,
                          '已评估过的事件保持原记录，不被重复投递改写')
@@ -101,7 +107,9 @@ class LabelPlan(unittest.TestCase):
         self.assertEqual(result['state']['records']['41']['reason'], worker.LabelReason.UNTRUSTED)
         self.assertEqual(result['state']['records']['42']['reason'], worker.LabelReason.BASELINE)
         follow = worker.label_plan(result['state'], [labeled(43)], LABEL, TRUSTED)
-        self.assertEqual(follow['rounds'], [{'event_id': 43, 'number': 7}])
+        self.assertEqual(follow['rounds'],
+                         [{'event_id': 43, 'number': 7, 'actor': 'SunJ1ayuBoT'}])
+        self.assertEqual(follow['state']['cursor'], 42, '派成之前游标不越过该事件')
 
     def test_trust_and_label_name_come_only_from_the_main_policy(self):
         self.assertEqual(worker.label_trusted_accounts(POLICY), TRUSTED)
@@ -118,7 +126,7 @@ class ExplicitRounds(unittest.TestCase):
         return {'checkout': str(root), 'programs': str(root),
                 'repository': 'example/repo', 'event_source': 'trusted'}
 
-    def run_attempt(self, root, control, requests, explicit, head):
+    def run_attempt(self, root, control, requests, explicit, head, returncode=0):
         directory = root / 'attempt'
         directory.mkdir(exist_ok=True)
         calls = []
@@ -134,7 +142,7 @@ class ExplicitRounds(unittest.TestCase):
              patch.object(worker.subprocess, 'check_output', return_value='commit\n'), \
              patch.object(worker.subprocess, 'run',
                           side_effect=lambda *args, **kwargs: calls.append(args)
-                          or subprocess.CompletedProcess(args[0], 0, '{}', '')):
+                          or subprocess.CompletedProcess(args[0], returncode, '{}', '')):
             worker.dispatch_attempt(self.settings(root), requests, 1, directory, control,
                                     explicit=explicit)
         return calls
@@ -166,6 +174,36 @@ class ExplicitRounds(unittest.TestCase):
             calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
             self.assertEqual(calls, [], '自动派仍只派一轮')
 
+    def test_failed_explicit_redispatch_keeps_the_success_shield(self):
+        # 明确补派一开始把同一 head 的成功记录改写掉；失败后同一 head 再来
+        # 执行方交接不能当没交接过再派一整轮，成功标记随记录带上。
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            control = root / 'control'
+            control.mkdir()
+            head = 'a' * 40
+            worker.write_record(control / (head + '.json'),
+                                {'pr': 1, 'head': head, 'state': 'finished',
+                                 'entry_exit': 0, 'attempt': 'previous'})
+            calls = self.run_attempt(root, control, None, True, head, returncode=3)
+            self.assertEqual(len(calls), 1, '明确补派照派')
+            record = json.loads((control / (head + '.json')).read_text())
+            self.assertEqual(record.get('completed_entry_exit'), 0,
+                             '改写失败记录时把此前的成功标记带上')
+            calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
+            self.assertEqual(calls, [], '失败的明确补派不撤销成功记录的自动挡板')
+            # 中途死掉只剩 started 记录时，成功标记照样挡住自动派。
+            worker.write_record(control / (head + '.json'),
+                                {'pr': 1, 'head': head, 'state': 'started',
+                                 'completed_entry_exit': 0, 'attempt': 'later'})
+            self.assertTrue(worker.completed_requests(control, {head: {'openai'}}, 1),
+                            'started 记录带着成功标记也算交接过')
+            worker.write_record(control / (head + '.json'),
+                                {'pr': 1, 'head': head, 'state': 'finished',
+                                 'entry_exit': 3, 'attempt': 'later'})
+            self.assertFalse(worker.completed_requests(control, {head: {'openai'}}, 1),
+                             '没有成功标记的失败记录不算交接完成')
+
 
 class ScanRecords(unittest.TestCase):
     def test_scan_records_why_a_label_was_not_dispatched(self):
@@ -194,7 +232,58 @@ class ScanRecords(unittest.TestCase):
                 rounds.clear()
                 worker.label_scan(settings_path, api=api,
                                   run_round=lambda settings, spec: rounds.append(spec))
-                self.assertEqual(rounds, [{'event_id': 53, 'number': 7}])
+                self.assertEqual(rounds,
+                                 [{'event_id': 53, 'number': 7, 'actor': 'SunJ1ayuBoT'}])
+                saved = json.loads(record_path.read_text())
+                self.assertEqual(saved['records']['53']['reason'], worker.LabelReason.DISPATCH,
+                                 '派成的事件记为已派')
+                rounds.clear()
+                worker.label_scan(settings_path, api=api,
+                                  run_round=lambda settings, spec: rounds.append(spec))
+                self.assertEqual(rounds, [], '同一事件号只派一轮')
+
+    def test_one_failed_round_does_not_block_the_rest_and_unsent_events_redispatch(self):
+        # 同一次扫描两张贴了标签、第一张这一轮失败，第二张照样派；
+        # 再扫一次，没派成的那张还会派，已派成的不重派。
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            settings_path = root / 'settings.json'
+            settings_path.write_text(json.dumps(
+                {'checkout': str(root), 'programs': str(root),
+                 'repository': 'example/repo', 'event_source': 'trusted'}))
+            events = [labeled(55)]
+            api = policy_api({'github_items': lambda token, endpoint: iter(events)})
+            record_path = root / 'data' / 'review-labels' / (
+                hashlib.sha256(b'example/repo').hexdigest() + '.json')
+            rounds = []
+            with patch('_aiwork_config.data_path', side_effect=lambda name: root / 'data' / name):
+                worker.label_scan(settings_path, api=api,
+                                  run_round=lambda settings, spec: rounds.append(spec))
+                self.assertEqual(rounds, [], '先把历史事件定成基线')
+                events[:] = [labeled(61, number=8), labeled(60), labeled(55)]
+
+                def first_round_fails(settings, spec):
+                    rounds.append(spec)
+                    if spec['event_id'] == 60:
+                        raise RuntimeError('round failed')
+
+                rounds.clear()
+                worker.label_scan(settings_path, api=api, run_round=first_round_fails)
+                self.assertEqual([spec['event_id'] for spec in rounds], [60, 61],
+                                 '第一张这一轮失败，第二张照样派')
+                saved = json.loads(record_path.read_text())
+                self.assertEqual(saved['records']['61']['reason'], worker.LabelReason.DISPATCH)
+                self.assertNotIn('60', saved['records'], '没真正派出去的事件不记成已派')
+                self.assertEqual(saved['cursor'], 59, '游标不越过没派成的事件')
+
+                rounds.clear()
+                worker.label_scan(settings_path, api=api,
+                                  run_round=lambda settings, spec: rounds.append(spec))
+                self.assertEqual([spec['event_id'] for spec in rounds], [60],
+                                 '再扫一次，没派成的那张还会派，已派成的不重派')
+                saved = json.loads(record_path.read_text())
+                self.assertEqual(saved['records']['60']['reason'], worker.LabelReason.DISPATCH)
+                self.assertEqual(saved['cursor'], 61)
                 rounds.clear()
                 worker.label_scan(settings_path, api=api,
                                   run_round=lambda settings, spec: rounds.append(spec))
