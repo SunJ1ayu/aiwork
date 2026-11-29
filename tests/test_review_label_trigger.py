@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""评审标签触发：可信账号贴标签能补派、不可信不派且原因可查、同一事件只派一轮。"""
+"""评审标签触发：可信账号贴标签能补派、不可信不派且原因可查、同一事件只派一轮。
+派不派不靠两条 GitHub 行为：事件列表的先后顺序、事件载荷里的标签和状态——
+整表按事件号过滤，标签在不在、PR 开没开只认拉取时的当前 PR 状态。"""
 import base64
 import hashlib
 import importlib.machinery
@@ -30,26 +32,46 @@ POLICY = {'owner': 'SunJ1ayu', 'builders': {'builder': 'openai'},
           'review_label': LABEL}
 
 
-def labeled(event_id, actor='SunJ1ayuBoT', number=7, pull_request=True, state='open', label=LABEL):
-    issue = {'number': number, 'state': state,
-             'labels': [{'name': label}]}  # 真实事件载荷带 PR 当前标签
+def issue(number=7, state='open', labels=(LABEL,), pull_request=True):
+    # 拉取时的当前 issue 状态：「标签在不在、PR 开没开」的事实来源。
+    payload = {'number': number, 'state': state,
+               'labels': [{'name': name} for name in labels]}
     if pull_request:
-        issue['pull_request'] = {'url': 'https://api.github.com/repos/example/repo/pulls/' + str(number)}
+        payload['pull_request'] = {'url': 'https://api.github.com/repos/example/repo/pulls/' + str(number)}
+    return payload
+
+
+def labeled(event_id, actor='SunJ1ayuBoT', number=7, label=LABEL, payload=None):
+    # 事件载荷只是事件身份加一份可能过期的副本（GitHub 改形状、事后摘标签、
+    # 关/重开 PR 都会让它不是当前值）；判不判派由拉取时的当前状态定。
     return {'id': event_id, 'event': 'labeled', 'actor': {'login': actor},
-            'label': {'name': label}, 'issue': issue}
+            'label': {'name': label},
+            'issue': payload if payload is not None else issue(number)}
+
+
+def reader(issues):
+    # 拉取当前 issue 状态的读口；读不到（KeyError 等）的事件留待下次扫描。
+    return lambda number: issues[number]
 
 
 def session():
     return type('Session', (), {'network_read': staticmethod(lambda operation: operation())})()
 
 
-def policy_api(extra=None):
+def policy_api(extra=None, current=None):
+    issues = current if current is not None else {}
     content = base64.b64encode(json.dumps(POLICY).encode()).decode()
+
+    def github(token, endpoint):
+        if endpoint == 'repos/example/repo':
+            return {'default_branch': 'main'}
+        if endpoint.startswith('repos/example/repo/issues/'):
+            return issues[int(endpoint.rsplit('/', 1)[1])]
+        return {'sha': 'b' * 40, 'content': content}
+
     api = {'_leg_session': session(),
            'review_token': lambda repository: 'token',
-           'github': lambda token, endpoint: (
-               {'default_branch': 'main'} if endpoint == 'repos/example/repo'
-               else {'sha': 'b' * 40, 'content': content})}
+           'github': github}
     api.update(extra or {})
     return api
 
@@ -68,23 +90,25 @@ class LabelPlan(unittest.TestCase):
         # 可信账号贴一次只派一轮；没派成的事件不记成已派（下次扫描还能派），
         # 派成后按事件号去重，同一事件号重复投递不派第二轮。
         events = [labeled(10)]
-        first = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED)
+        facts = reader({7: issue()})
+        first = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED, facts)
         self.assertEqual(first['rounds'],
                          [{'event_id': 10, 'number': 7, 'actor': 'SunJ1ayuBoT'}])
         self.assertEqual(first['state']['records'], {}, '没真正派出去的事件不记成已派')
         self.assertEqual(first['state']['cursor'], 9, '游标停在没派成的事件后面，下次扫描还能派')
         twice = worker.label_plan({'cursor': 5, 'records': {}},
-                                  [labeled(10), labeled(10)], LABEL, TRUSTED)
+                                  [labeled(10), labeled(10)], LABEL, TRUSTED, facts)
         self.assertEqual(len(twice['rounds']), 1, '同一次扫描里重复投递同一事件也只派一轮')
         done = {'cursor': 9, 'records': {'10': {'reason': worker.LabelReason.DISPATCH,
                                                'actor': 'SunJ1ayuBoT', 'number': 7}}}
-        again = worker.label_plan(done, events, LABEL, TRUSTED)
+        again = worker.label_plan(done, events, LABEL, TRUSTED, facts)
         self.assertEqual(again['rounds'], [], '同一事件号只派一轮')
         self.assertEqual(again['state']['records']['10']['reason'], worker.LabelReason.DISPATCH,
                          '已评估过的事件保持原记录，不被重复投递改写')
 
     def test_untrusted_actor_is_recorded_and_never_dispatched(self):
-        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(11, actor='outsider')], LABEL, TRUSTED)
+        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(11, actor='outsider')],
+                                   LABEL, TRUSTED, reader({7: issue()}))
         self.assertEqual(result['rounds'], [])
         record = result['state']['records']['11']
         self.assertEqual(record['reason'], worker.LabelReason.UNTRUSTED)
@@ -93,31 +117,35 @@ class LabelPlan(unittest.TestCase):
 
     def test_write_code_labels_never_enter_the_review_entry(self):
         events = [labeled(21, label='aiwork:task'), labeled(22, label='aiwork:fix:xiaomi')]
-        result = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED)
+        result = worker.label_plan({'cursor': 5, 'records': {}}, events, LABEL, TRUSTED, reader({}))
         self.assertEqual(result['rounds'], [])
         self.assertEqual(result['state']['records'], {}, '写代码标签不归评审入口管，也不记评审原因')
         self.assertEqual(result['state']['cursor'], 22)
 
     def test_review_label_on_a_plain_issue_is_not_dispatched(self):
-        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(31, pull_request=False)], LABEL, TRUSTED)
+        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(31)],
+                                   LABEL, TRUSTED, reader({7: issue(pull_request=False)}))
         self.assertEqual(result['rounds'], [])
         self.assertEqual(result['state']['records']['31']['reason'], worker.LabelReason.NOT_A_PR)
 
     def test_closed_pull_request_is_not_dispatched(self):
-        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(32, state='closed')], LABEL, TRUSTED)
+        result = worker.label_plan({'cursor': 5, 'records': {}}, [labeled(32)],
+                                   LABEL, TRUSTED, reader({7: issue(state='closed')}))
         self.assertEqual(result['rounds'], [])
         self.assertEqual(result['state']['records']['32']['reason'], worker.LabelReason.NOT_OPEN)
 
     def test_removed_label_is_terminal_and_stops_retries(self):
         # 标签摘掉（拉取时已不在 PR 上）= 请求撤回：还没派成的事件不再重试，
-        # 记终态；重新贴是新事件、新请求。标签还在的照常派。
+        # 记终态；重新贴是新事件、新请求。标签还在的照常派。事件载荷里还带着
+        # 标签（过期副本）也不算数。
         event = labeled(46)
-        event['issue']['labels'] = []
-        result = worker.label_plan({'cursor': 40, 'records': {}}, [event], LABEL, TRUSTED)
+        result = worker.label_plan({'cursor': 40, 'records': {}}, [event], LABEL, TRUSTED,
+                                   reader({7: issue(labels=())}))
         self.assertEqual(result['rounds'], [], '摘掉标签的事件不再派')
         self.assertEqual(result['state']['records']['46']['reason'], worker.LabelReason.LABEL_ABSENT)
         self.assertEqual(result['state']['cursor'], 46)
-        still = worker.label_plan({'cursor': 40, 'records': {}}, [labeled(47)], LABEL, TRUSTED)
+        still = worker.label_plan({'cursor': 40, 'records': {}}, [labeled(47)], LABEL, TRUSTED,
+                                  reader({7: issue()}))
         self.assertEqual(still['rounds'],
                          [{'event_id': 47, 'number': 7, 'actor': 'SunJ1ayuBoT'}],
                          '标签还在的照常派')
@@ -125,12 +153,13 @@ class LabelPlan(unittest.TestCase):
     def test_first_scan_only_sets_the_baseline(self):
         # 装好监听前贴过的标签不追溯派，但原因（含不可信）照记可查。
         events = [labeled(41, actor='outsider'), labeled(42)]
-        result = worker.label_plan({'cursor': None, 'records': {}}, events, LABEL, TRUSTED)
+        facts = reader({7: issue()})
+        result = worker.label_plan({'cursor': None, 'records': {}}, events, LABEL, TRUSTED, facts)
         self.assertEqual(result['rounds'], [], '装好监听前的历史标签事件不追溯派')
         self.assertEqual(result['state']['cursor'], 42)
         self.assertEqual(result['state']['records']['41']['reason'], worker.LabelReason.UNTRUSTED)
         self.assertEqual(result['state']['records']['42']['reason'], worker.LabelReason.BASELINE)
-        follow = worker.label_plan(result['state'], [labeled(43)], LABEL, TRUSTED)
+        follow = worker.label_plan(result['state'], [labeled(43)], LABEL, TRUSTED, facts)
         self.assertEqual(follow['rounds'],
                          [{'event_id': 43, 'number': 7, 'actor': 'SunJ1ayuBoT'}])
         self.assertEqual(follow['state']['cursor'], 42, '派成之前游标不越过该事件')
@@ -238,9 +267,9 @@ class ScanRecords(unittest.TestCase):
             settings_path.write_text(json.dumps(
                 {'checkout': str(root), 'programs': str(root),
                  'repository': 'example/repo', 'event_source': 'trusted'}))
-            # 真实 API 新事件在前；旧事件在后（翻到游标为止）。
             events = [labeled(52), labeled(51, actor='outsider')]
-            api = policy_api({'github_items': lambda token, endpoint: iter(events)})
+            api = policy_api({'github_items': lambda token, endpoint: iter(events)},
+                             current={7: issue()})
             rounds = []
             with patch('_aiwork_config.data_path', side_effect=lambda name: root / 'data' / name):
                 worker.label_scan(settings_path, api=api,
@@ -276,7 +305,8 @@ class ScanRecords(unittest.TestCase):
                 {'checkout': str(root), 'programs': str(root),
                  'repository': 'example/repo', 'event_source': 'trusted'}))
             events = [labeled(55)]
-            api = policy_api({'github_items': lambda token, endpoint: iter(events)})
+            api = policy_api({'github_items': lambda token, endpoint: iter(events)},
+                             current={7: issue(), 8: issue(8)})
             record_path = root / 'data' / 'review-labels' / (
                 hashlib.sha256(b'example/repo').hexdigest() + '.json')
             rounds = []
@@ -315,6 +345,113 @@ class ScanRecords(unittest.TestCase):
                 self.assertEqual(rounds, [], '同一事件号只派一轮')
 
 
+class PlatformFacts(unittest.TestCase):
+    """不靠两条 GitHub 行为也派得对：事件列表整表按事件号过滤（接口先给新事件
+    还是旧事件都不漏），标签在不在、PR 开没开只认拉取时的当前状态（载荷过期或
+    改了形状也不错派）。断网可跑：接口全走桩。"""
+
+    def setUp(self):
+        self.keep = tempfile.TemporaryDirectory()
+        self.addCleanup(self.keep.cleanup)
+        self.root = Path(self.keep.name)
+        self.settings_path = self.root / 'settings.json'
+        self.settings_path.write_text(json.dumps(
+            {'checkout': str(self.root), 'programs': str(self.root),
+             'repository': 'example/repo', 'event_source': 'trusted'}))
+        self.events = []
+        self.current = {}
+        self.rounds = []
+        self.record_path = self.root / 'data' / 'review-labels' / (
+            hashlib.sha256(b'example/repo').hexdigest() + '.json')
+
+    def scan(self):
+        api = policy_api({'github_items': lambda token, endpoint: iter(self.events)},
+                        current=self.current)
+        with patch('_aiwork_config.data_path', side_effect=lambda name: self.root / 'data' / name):
+            return worker.label_scan(self.settings_path, api=api,
+                                     run_round=record_round(self.rounds))
+
+    def saved(self):
+        return json.loads(self.record_path.read_text())
+
+    def baseline(self):
+        self.current[7] = issue()
+        self.events.append(labeled(80))
+        self.scan()
+        self.rounds.clear()
+
+    def test_events_in_any_list_order_are_not_missed(self):
+        # 不靠「事件列表新在前」：接口旧在前（新事件排在列表最后）照样找得到。
+        self.current[7] = issue()
+        self.events.append(labeled(81))
+        self.scan()
+        self.assertEqual(self.rounds, [], '装好监听前的历史事件不追溯派')
+        self.events.append(labeled(82))  # 新事件排在最后（列表旧在前）
+        self.scan()
+        self.assertEqual([spec['event_id'] for spec in self.rounds], [82],
+                         '旧在前的列表里新事件照样派到，不漏派')
+        self.rounds.clear()
+        self.scan()
+        self.assertEqual(self.rounds, [], '派成的不重派')
+
+    def test_payload_labels_are_not_trusted(self):
+        # 事件载荷里的标签不是当前值也不漏派、错派（列表新在前，顺序这层不掺）：
+        # 载荷说有、PR 上已摘的不派（记 label_absent）；载荷不带（接口改了形状）、
+        # PR 上有的照派。
+        self.baseline()
+        self.current[7] = issue(labels=())
+        self.events.insert(0, labeled(91))  # 载荷还带着标签（过期副本）
+        self.scan()
+        saved = self.saved()
+        self.assertEqual(self.rounds, [], 'PR 上已摘掉的不派，不错派')
+        self.assertEqual(saved['records']['91']['reason'], worker.LabelReason.LABEL_ABSENT)
+        self.current[7] = issue()
+        changed = issue()  # 载荷改了形状：不带 labels 字段
+        changed.pop('labels')
+        self.events.insert(0, labeled(92, payload=changed))
+        self.scan()
+        self.assertEqual([spec['event_id'] for spec in self.rounds], [92],
+                         '载荷没带标签、PR 上有就照派，不漏派')
+        self.assertEqual(self.saved()['records']['92']['reason'], worker.LabelReason.DISPATCH)
+
+    def test_payload_state_is_not_trusted(self):
+        # 事件载荷里的开闭状态不是当前值也不漏派、错派（列表新在前，顺序这层不掺）：
+        # 载荷说关着、PR 已重开的照派；载荷说开着、PR 已关着的不派（记 pr_not_open）。
+        self.baseline()
+        self.current[7] = issue()
+        self.events.insert(0, labeled(93, payload=issue(state='closed')))
+        self.scan()
+        self.assertEqual([spec['event_id'] for spec in self.rounds], [93],
+                         'PR 已重开（载荷还停在 closed）照派，不漏派')
+        self.rounds.clear()
+        self.current[8] = issue(8, state='closed')
+        self.events.insert(0, labeled(94, number=8, payload=issue(8, state='open')))
+        self.scan()
+        saved = self.saved()
+        self.assertEqual(self.rounds, [], 'PR 已关着（载荷还停在 open）不派，不错派')
+        self.assertEqual(saved['records']['94']['reason'], worker.LabelReason.NOT_OPEN)
+
+    def test_unreadable_current_state_stalls_only_that_event(self):
+        # 一张 PR 的当前状态读不到：不判不记、游标不越过，下次扫描再读；
+        # 不带走其余各张。
+        self.baseline()
+        self.current.pop(7)
+        self.current[8] = issue(8)
+        self.events.insert(0, labeled(96, number=8))
+        self.events.insert(0, labeled(95))
+        self.scan()
+        saved = self.saved()
+        self.assertEqual([spec['event_id'] for spec in self.rounds], [96],
+                         '读得到的照派，读不到的不带走其余各张')
+        self.assertNotIn('95', saved['records'], '读不到当前状态的事件不判不记')
+        self.assertEqual(saved['cursor'], 94, '游标不越过读不到的事件')
+        self.current[7] = issue()
+        self.rounds.clear()
+        self.scan()
+        self.assertEqual([spec['event_id'] for spec in self.rounds], [95],
+                         '下次扫描再读，读到就照判照派')
+
+
 class RoundOutcomes(unittest.TestCase):
     """走真实链路钉「派成没有」：label_scan → label_run_round → run_review_round →
     dispatch_attempt 的真实记录代码（写了失败记录、正常返回），只把克隆、评审预检
@@ -331,6 +468,7 @@ class RoundOutcomes(unittest.TestCase):
             {'checkout': str(self.root), 'programs': str(self.root),
              'repository': 'example/repo', 'event_source': 'trusted'}))
         self.events = []
+        self.current = {}
         self.dispatches = []
         self.outcomes = []
 
@@ -362,7 +500,8 @@ class RoundOutcomes(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0, '', '')
 
     def scan(self):
-        api = policy_api({'github_items': lambda token, endpoint: iter(self.events)})
+        api = policy_api({'github_items': lambda token, endpoint: iter(self.events)},
+                        current=self.current)
         with patch.dict(os.environ, {'AIWORK_DATA_DIR': str(self.root / 'data')}), \
              patch.object(worker, 'run_dispatch', side_effect=self.fake_run_dispatch):
             return worker.label_scan(self.settings_path, api=api)
@@ -377,6 +516,7 @@ class RoundOutcomes(unittest.TestCase):
         return json.loads((control / ('a' * 40 + '.json')).read_text())
 
     def baseline(self):
+        self.current = {1: issue(1), 2: issue(2)}
         self.events[:] = [labeled(69, number=1)]
         self.scan()
 
@@ -421,7 +561,7 @@ class RoundOutcomes(unittest.TestCase):
         self.outcomes.append(1)
         self.scan()
         self.assertNotIn('70', self.saved()['records'])
-        self.events[0]['issue']['labels'] = []  # 标签摘掉
+        self.current[1]['labels'] = []  # 标签摘掉（当前状态才是事实；载荷照旧）
         self.outcomes.append(0)
         self.scan()
         state = self.saved()
