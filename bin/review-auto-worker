@@ -456,6 +456,13 @@ def run_review_round(settings, settings_path, number, *, requests, explicit, att
             return None
 
 
+def round_handled(exit_code):
+    # 「派成没有」看这一轮的结果（review-pr --auto 的退出码），不看有没有抛错：
+    # 0 收尾或到底线、2 派完但合格 PASS 不到底线都算这一轮处理过；1 提交点之后
+    # 停住和其余退出码不算，要再派/按失败退出。退出码含义归 review-pr，这里只读。
+    return exit_code in (0, 2)
+
+
 class LabelReason:
     """评审标签事件的处理原因；不派的都记在评审机的记录里，能查。"""
     BASELINE = 'baseline_skipped'
@@ -463,6 +470,7 @@ class LabelReason:
     UNTRUSTED = 'untrusted_actor'
     NOT_A_PR = 'not_a_pull_request'
     NOT_OPEN = 'pr_not_open'
+    LABEL_ABSENT = 'label_absent'
 
 
 def review_label_name(policy):
@@ -482,7 +490,7 @@ def label_trusted_accounts(policy):
     return trusted
 
 
-def label_reason(event, trusted):
+def label_reason(event, label, trusted):
     issue = event.get('issue') or {}
     if 'pull_request' not in issue or type(issue.get('number')) is not int:
         return LabelReason.NOT_A_PR
@@ -490,6 +498,10 @@ def label_reason(event, trusted):
         return LabelReason.NOT_OPEN
     if str((event.get('actor') or {}).get('login', '')).lower() not in trusted:
         return LabelReason.UNTRUSTED
+    # 标签摘掉（拉取时 PR 上已不在）= 请求撤回：还没派成的事件不再重试、记终态，
+    # 重新贴是新事件、新请求（与写代码派活的 label_absent 同一口径）。
+    if label not in {item.get('name') for item in issue.get('labels') or []}:
+        return LabelReason.LABEL_ABSENT
     return LabelReason.DISPATCH
 
 
@@ -516,7 +528,7 @@ def label_plan(state, events, label, trusted):
         if key in seen or key in records or (cursor is not None and int(event['id']) <= int(cursor)):
             continue
         seen.add(key)
-        reason = label_reason(event, trusted)
+        reason = label_reason(event, label, trusted)
         if cursor is None and reason == LabelReason.DISPATCH:
             # 装好监听前贴的标签不追溯派，只记原因（先接监听、再贴标签）。
             reason = LabelReason.BASELINE
@@ -588,15 +600,24 @@ def label_scan(settings_path, *, api=None, run_round=None):
         pending = [spec['event_id'] for spec in plan['rounds']]
         for spec in plan['rounds']:
             try:
-                runner(settings, spec)
+                outcome = runner(settings, spec)
             except Exception as error:
                 # 对外只留事件号和异常类型名，不带路径和正文。
                 print('评审标签第 ' + str(spec['event_id']) + ' 号事件这一轮失败，'
                       '本次扫描继续；没派成的事件不记成已派，下次扫描再派：'
                       + type(error).__name__, flush=True)
                 continue
+            # 「派成没有」看这一轮的结果，不看有没有抛错（自定义 run_round 桩也按
+            # 契约返回这一轮结果）：0/2 记成已派并把退出码记进记录（记录里看得出
+            # 这一轮的结果，2 = 派完但合格 PASS 不到底线，要再来一轮就重新贴标签）；
+            # 1（提交点之后停住）不算派成，不记已派、游标不越过，下次扫描再派。
+            if not round_handled(outcome):
+                print('评审标签第 ' + str(spec['event_id']) + ' 号事件这一轮没派成，'
+                      '不记成已派，下次扫描再派。', flush=True)
+                continue
             plan['state']['records'][str(spec['event_id'])] = {
-                'reason': LabelReason.DISPATCH, 'actor': spec['actor'], 'number': spec['number']}
+                'reason': LabelReason.DISPATCH, 'actor': spec['actor'], 'number': spec['number'],
+                'entry_exit': outcome}
             pending.remove(spec['event_id'])
             plan['state']['cursor'] = label_cursor(plan['state'].get('cursor'), newest, pending)
             write_record(record_path, plan['state'])
@@ -605,12 +626,14 @@ def label_scan(settings_path, *, api=None, run_round=None):
 
 def label_run_round(settings_path, settings, spec):
     # 贴标签是明确要求：不看交接请求声明，成功记录不挡（补派/重派/补审都走这）；
-    # 派发和去重与执行方交接同一套。
+    # 派发和去重与执行方交接同一套。返回这一轮的结果（提交点记录里的 entry_exit，
+    # 即 review-pr --auto 的退出码）；没有提交点就是没派成，回 1。
     number = int(spec['number'])
-    run_review_round(settings, settings_path, number, requests=None, explicit=True,
+    committed = run_review_round(settings, settings_path, number, requests=None, explicit=True,
                      attempt_argv=lambda directory: [
                          sys.executable, str(Path(__file__).resolve()), '--label-attempt',
                          str(Path(settings_path).resolve()), str(number), str(directory)])
+    return committed['entry_exit'] if isinstance(committed, dict) else 1
 
 
 def main():
@@ -637,11 +660,16 @@ def main():
         arm_deadline(settings)
         dispatch_attempt(settings, requests, number, Path(args[2]), control)
         return
-    run_review_round(settings, args[1], number, requests=requests, explicit=False,
+    committed = run_review_round(settings, args[1], number, requests=requests, explicit=False,
                      attempt_argv=lambda directory: [
                          sys.executable, str(Path(__file__).resolve()), '--attempt',
                          str(Path(args[0]).resolve()), str(Path(args[1]).resolve()),
                          str(directory)])
+    # 同类一起扫：交接入口的退出码也看这一轮的结果，不把「正常返回」当成功。
+    # entry_exit 0/2 是这一轮处理完的结果（回执照旧如实带 entry_exit），其余
+    # （含提交点之后停住）按失败退出，与异常路径同一条失败通道。
+    if isinstance(committed, dict) and not round_handled(committed['entry_exit']):
+        sys.exit(1)
 
 
 if __name__ == '__main__':
