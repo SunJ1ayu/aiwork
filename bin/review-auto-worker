@@ -490,17 +490,18 @@ def label_trusted_accounts(policy):
     return trusted
 
 
-def label_reason(event, label, trusted):
-    issue = event.get('issue') or {}
-    if 'pull_request' not in issue or type(issue.get('number')) is not int:
+def label_reason(current, label, trusted, actor):
+    # 是不是 PR、开没开、标签在不在只认拉取时的当前 PR 状态；事件载荷只是
+    # 事件身份（事件号、贴的人），里面的 issue 副本可能过期或改了形状，不看。
+    if 'pull_request' not in current:
         return LabelReason.NOT_A_PR
-    if issue.get('state') != 'open':
+    if current.get('state') != 'open':
         return LabelReason.NOT_OPEN
-    if str((event.get('actor') or {}).get('login', '')).lower() not in trusted:
+    if str(actor or '').lower() not in trusted:
         return LabelReason.UNTRUSTED
     # 标签摘掉（拉取时 PR 上已不在）= 请求撤回：还没派成的事件不再重试、记终态，
     # 重新贴是新事件、新请求（与写代码派活的 label_absent 同一口径）。
-    if label not in {item.get('name') for item in issue.get('labels') or []}:
+    if label not in {item.get('name') for item in current.get('labels') or []}:
         return LabelReason.LABEL_ABSENT
     return LabelReason.DISPATCH
 
@@ -512,12 +513,16 @@ def label_cursor(cursor, newest, pending):
     return newest if cursor is None else max(int(cursor), newest)
 
 
-def label_plan(state, events, label, trusted):
+def label_plan(state, events, label, trusted, current):
     # 同一 head 上贴一次只派一轮：一个事件号只评估一次，重复投递不再派。
     # 没真正派出去的事件不记成已派——已派的记录由扫描层在派成功后落盘。
+    # 事件只当触发信号（事件号、贴的人）；是不是 PR、开没开、标签在不在由
+    # current(number) 读拉取时的当前状态，不看事件载荷。整表按事件号过滤，
+    # 不靠接口返回顺序。
     cursor = state.get('cursor')
     records = state.setdefault('records', {})
     rounds = []
+    stalled = []
     seen = set()
     ours = sorted((event for event in events
                    if event.get('event') == 'labeled'
@@ -528,33 +533,36 @@ def label_plan(state, events, label, trusted):
         if key in seen or key in records or (cursor is not None and int(event['id']) <= int(cursor)):
             continue
         seen.add(key)
-        reason = label_reason(event, label, trusted)
+        number = (event.get('issue') or {}).get('number')
+        actor = (event.get('actor') or {}).get('login')
+        if type(number) is not int:
+            records[key] = {'reason': LabelReason.NOT_A_PR, 'actor': actor, 'number': number}
+            continue
+        try:
+            now = current(number)
+        except Exception:
+            # 当前状态读不到的不判不记、游标不越过，下次扫描再读；不带走其余各张。
+            stalled.append(int(event['id']))
+            continue
+        reason = label_reason(now, label, trusted, actor)
         if cursor is None and reason == LabelReason.DISPATCH:
             # 装好监听前贴的标签不追溯派，只记原因（先接监听、再贴标签）。
             reason = LabelReason.BASELINE
-        number = (event.get('issue') or {}).get('number')
-        actor = (event.get('actor') or {}).get('login')
         if reason == LabelReason.DISPATCH:
             rounds.append({'event_id': int(event['id']), 'number': number, 'actor': actor})
             continue
         records[key] = {'reason': reason, 'actor': actor, 'number': number}
     ids = [int(event['id']) for event in events]
     newest = max(ids) if ids else 0
-    state['cursor'] = label_cursor(cursor, newest, [spec['event_id'] for spec in rounds])
-    return {'state': state, 'rounds': rounds}
+    state['cursor'] = label_cursor(cursor, newest, [spec['event_id'] for spec in rounds] + stalled)
+    return {'state': state, 'rounds': rounds, 'stalled': stalled}
 
 
-def label_fetch(api, token, repository, cursor):
-    # 事件列表新在前；翻到游标为止。定基线只取第一页。
-    events = []
-    for event in api['github_items'](token, f'repos/{repository}/issues/events'):
-        events.append(event)
-        if cursor is None:
-            if len(events) >= 100:
-                break
-        elif int(event['id']) <= int(cursor):
-            break
-    return events
+def label_fetch(api, token, repository):
+    # 不靠接口返回顺序：整表取回（翻页到底），先后由 label_plan 按事件号过滤。
+    # 代价是每次扫描翻完整个事件表（约每 100 条一页），换「接口哪天改成旧在前
+    # 也不漏派」。
+    return list(api['github_items'](token, f'repos/{repository}/issues/events'))
 
 
 def read_label_state(path):
@@ -592,12 +600,23 @@ def label_scan(settings_path, *, api=None, run_round=None):
         trusted = label_trusted_accounts(policy)
         record_path = folder / (key + '.json')
         state = read_label_state(record_path)
-        events = label_fetch(api, token, repository, state.get('cursor'))
-        plan = label_plan(state, events, label, trusted)
+        events = label_fetch(api, token, repository)
+        cached_current = {}
+
+        def current(number):
+            # 当前 PR 状态按号现取、每号一次；历史已判事件在计划层就被跳过，不重取。
+            if number not in cached_current:
+                cached_current[number] = api['github'](token, f'repos/{repository}/issues/{number}')
+            return cached_current[number]
+
+        plan = label_plan(state, events, label, trusted, current)
+        for event_id in plan['stalled']:
+            print('评审标签第 ' + str(event_id) + ' 号事件读不到 PR 当前状态，本次不判不记、'
+                  '游标不越过，下次扫描再读。', flush=True)
         newest = max((int(event['id']) for event in events), default=0)
         write_record(record_path, plan['state'])
-        runner = run_round or (lambda current, spec: label_run_round(settings_path, current, spec))
-        pending = [spec['event_id'] for spec in plan['rounds']]
+        runner = run_round or (lambda run_settings, spec: label_run_round(settings_path, run_settings, spec))
+        pending = [spec['event_id'] for spec in plan['rounds']] + list(plan['stalled'])
         for spec in plan['rounds']:
             try:
                 outcome = runner(settings, spec)
