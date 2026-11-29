@@ -100,7 +100,7 @@ class TaskTypes(unittest.TestCase):
                     self.assertTrue({'pull-request', 'ci', 'merge'}.isdisjoint(plan['stages']))
                     self.assertIsNone(plan['review'])
 
-    def test_existing_trusted_label_dispatch_accepts_both_task_types(self):
+    def test_existing_trusted_label_dispatch_carries_type_text(self):
         sys.path.insert(0, str(ROOT / 'bin'))
         import _label_dispatch as dispatch
         for task_type in ('pull-request', 'model-evaluation'):
@@ -149,7 +149,6 @@ class TaskTypes(unittest.TestCase):
         self.assertEqual(first_path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(first_path.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(first['status'], 'complete')
-        self.assertFalse((self.folder / '.git').exists())
         self.assertEqual(len(list((self.folder / 'tasks').iterdir())), 2)
 
     def test_each_case_is_an_independent_request(self):

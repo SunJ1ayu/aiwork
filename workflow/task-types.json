@@ -3,7 +3,7 @@
   "stages": {
     "dispatch": "docs/mac-host.md#规则入口",
     "inspect": "读取可信任务单、项目规矩和本类型的输入，核对边界；要求做不到时按 workflow/CLAUDE.md#执行方提问与续接 停下。",
-    "pull-request": "workflow/CLAUDE.md#PR-型任务的走法",
+    "pull-request": "workflow/CLAUDE.md#pr-型任务的走法",
     "ci": "项目 main 策略的 ci；核实办法见 REVIEW-RULES.md。",
     "review": "docs/review-handoff.md",
     "merge": "gate/README.md#合并",
@@ -24,9 +24,9 @@
     "model-evaluation": {
       "stages": ["dispatch", "inspect", "evaluate", "compare", "summary", "record"],
       "inputs": "可信任务单指定的固定套件、模型设置项和同套件历史结果；被测模型仅收到该题 prompt，不见评分、其他题或其他模型产出。",
-      "outputs": "本机 tasks 下本轮独立目录的 result.json；任务单记录运行回执供汇总读取，不自动公开原始回答。",
+      "outputs": "运行开始后在本机 tasks 下本轮独立目录写 result.json；输入校验未通过时的处理见本类型 stop；任务单记录运行回执供汇总读取，不自动公开原始回答。",
       "acceptance": "套件和评分摘要一致、所有题完成且历史结果校验通过，汇总比较并给结论；首次部署另用业主选定模型的真单验收。",
-      "stop": "任务完成后交汇总即停；任一输入、调用、评分或对比失败保留未完成记录并停，不自动重试或改题；无 PR、CI、关卡合并与 PR 修改轮数要求。",
+      "stop": "任务完成后交汇总即停；输入校验失败（含套件、基线、设置或凭证不合格）直接拒绝，不留记录、不发请求；运行目录初始化成功后，调用或评分失败保留此前已落盘的未完成记录并停；不自动重试或改题；无 PR、CI、关卡合并与 PR 修改轮数要求。",
       "review": null
     }
   }
