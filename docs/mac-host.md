@@ -88,8 +88,7 @@ Linux 单元测试只覆盖本程序与协议适配器的模拟路径。宿主 l
 ### 多单缺口验收补充
 
 容量及不同规则运行的计数口径只定义在 `bin/_label_dispatch.py` 的 `capacity` 和 `Backend.busy`。
-协议依据是上游固定版本 [v1.6.1 kernel/decide.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts#L182)
-及 [host/state.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/state.ts#L14)，这是源码证据，尚非 Mac 实测。
+协议依据见 [虚拟机手册的上游协议入口](linux-vm.md#上游协议入口)；这是源码证据，尚非 Mac 实测。
 
 合并后由本人在 Mac 备份状态并记录实际版本，只读核对真实 `runs` 的 rule、lane、state
 与派活议题及规则的对应，并保留脱敏样本；对照上述定义核对容量。出现无法对应的空 lane 时，

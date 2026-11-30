@@ -9,8 +9,8 @@
 | 设置项 | 在哪里 | 谁改 | 定义入口 | 核对与验收入口 |
 | --- | --- | --- | --- | --- |
 | 同时开着几单：max_active | 派活宿主标签来源设置 | 本机操作员 | [capacity、plan、Backend.busy](../bin/_label_dispatch.py) | [来源启动与查看](mac-host.md#启动与查看)、[来源验收](mac-host.md#合并后本机验收) |
-| 同时跑几单：parallel | 派活宿主中台写代码组 | 本机操作员 | [固定上游配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md)、[组准入实现](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts) | [写代码并行验收](mac-host.md#合并后本机验收) |
-| 同时跑几单：worker.capacity | 写代码机接单设置 | 本机操作员 | [上游设置格式](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[上游加载入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts)、[上游执行入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts) | [接单程序容量核对](linux-vm.md#接单程序容量核对)、[写代码并行验收](mac-host.md#合并后本机验收) |
+| 同时跑几单：parallel | 派活宿主中台写代码组 | 本机操作员 | [固定上游配置入口](linux-vm.md#4-autoloop只安装和连接不配置派活)、[上游协议入口](linux-vm.md#上游协议入口) | [写代码并行验收](mac-host.md#合并后本机验收) |
+| 同时跑几单：worker.capacity | 写代码机接单设置 | 本机操作员 | [接单设置定义与生效入口](linux-vm.md#接单程序容量核对) | [接单程序容量核对](linux-vm.md#接单程序容量核对)、[写代码并行验收](mac-host.md#合并后本机验收) |
 
 ## 评审容量
 
@@ -19,8 +19,8 @@
 | 设置项 | 在哪里 | 谁改 | 定义入口 | 核对与验收入口 |
 | --- | --- | --- | --- | --- |
 | concurrency | 评审机交接 SETTINGS | 本机操作员 | [评审派发入口](review-handoff.md) | [评审交接并行验收](linux-vm.md#评审交接并行验收) |
-| parallel | 派活宿主中台评审组 | 本机操作员 | [固定上游配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md)、[组准入实现](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts) | [评审交接并行验收](linux-vm.md#评审交接并行验收) |
-| worker.capacity | 评审机接单设置 | 本机操作员 | [上游设置格式](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[上游加载入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts) | [接单程序容量核对](linux-vm.md#接单程序容量核对)、[评审交接并行验收](linux-vm.md#评审交接并行验收) |
+| parallel | 派活宿主中台评审组 | 本机操作员 | [固定上游配置入口](linux-vm.md#4-autoloop只安装和连接不配置派活)、[上游协议入口](linux-vm.md#上游协议入口) | [评审交接并行验收](linux-vm.md#评审交接并行验收) |
+| worker.capacity | 评审机接单设置 | 本机操作员 | [接单设置定义与生效入口](linux-vm.md#接单程序容量核对) | [接单程序容量核对](linux-vm.md#接单程序容量核对)、[评审交接并行验收](linux-vm.md#评审交接并行验收) |
 
 ## 时限和轮数
 
@@ -30,7 +30,7 @@
 | --- | --- | --- | --- | --- |
 | 单腿时限、对话轮次、思考强度 | 写代码机与评审机运行设置 | 本机操作员 | [runtime 定义与查询](../README.md#本机设置) | [运行参数核对](linux-vm.md#运行参数与版本核对) |
 | timeout_seconds | 评审机交接 SETTINGS | 本机操作员 | [评审派发入口](review-handoff.md) | [评审交接并行验收](linux-vm.md#评审交接并行验收) |
-| 中台单轮时限 | 派活宿主规则与执行方设置 | 本机操作员 | [固定上游配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md) | [看门人部署核对](mac-host.md#看门人部署核对) |
+| 中台单轮时限 | 派活宿主规则与执行方设置 | 本机操作员 | [固定上游配置入口](linux-vm.md#4-autoloop只安装和连接不配置派活) | [看门人部署核对](mac-host.md#看门人部署核对) |
 | 看门人运行时长阈值 | 看门人本机实现与配置 | 本机操作员 | [三层时限配套关系](#时限和轮数) | [看门人部署核对](mac-host.md#看门人部署核对) |
 | PR 修改轮数上限、已用轮数及业主例外 | 项目 main 策略与汇总记录 | 业主、汇总 | [轮数与刹车](../REVIEW-RULES.md#三刹车防止无限审查) | [修改轮数显示与对账](../gate/README.md#修改轮数显示) |
 | 接口与 Git 操作超时、重试 | 各程序入口及已支持的本机覆盖 | 本机操作员 | [评审入口](review-handoff.md)、[关卡请求](../gate/github.mjs)、[关卡流程](../gate/run.mjs) | [运行参数核对](linux-vm.md#运行参数与版本核对) |
@@ -55,7 +55,7 @@
 | 评审部署检出与扫描启动路径 | 评审机 | 本机操作员 | [评审入口升级](review-handoff.md#评审标签触发) | [运行参数与版本核对](linux-vm.md#运行参数与版本核对)、[评审标签扫描部署核对](linux-vm.md#评审标签扫描部署核对) |
 | 每轮正式评审的运行检出 | 评审机每轮任务记录 | 本机操作员 | [正式交接实现](../bin/review-auto-worker) | [运行参数与版本核对](linux-vm.md#运行参数与版本核对) |
 | 工作流说明与 skills 部署副本 | 实际使用账号的目标根 | 本机操作员 | [同步映射与检查入口](../bin/sync-workflow-docs) | [运行参数与版本核对](linux-vm.md#运行参数与版本核对) |
-| 中台固定提示与启动命令 | 派活宿主规则和执行方设置 | 本机操作员 | [固定上游配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md) | [宿主版本与固定提示核对](mac-host.md#宿主版本与固定提示核对) |
+| 中台固定提示与启动命令 | 派活宿主规则和执行方设置 | 本机操作员 | [固定上游配置入口](linux-vm.md#4-autoloop只安装和连接不配置派活) | [宿主版本与固定提示核对](mac-host.md#宿主版本与固定提示核对) |
 
 ## 其他同类设置的入口
 

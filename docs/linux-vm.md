@@ -241,6 +241,10 @@ systemctl enable --now agent-autoloop
 
 没有 `rules.json` 派活规则也不往正式中台发试验事件；本单只验连接和重启恢复。不要执行 `agent-autoloop service install` 再叠一个 user 服务。
 
+### 上游协议入口
+
+固定上游版本及配置手册见本节安装步骤。派活组准入与 lane 协议源码为 [kernel/decide.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts)，中台运行与事件表结构为 [host/state.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/state.ts)。其他手册、目录和源码注释只指向本入口，不另列版本或源码文件清单。版本链接与 `AUTOLOOP_TAG` 的一致性由 `tests/test_vm_isolation.py` 的 `test_release_references_track_their_definitions` 检查。
+
 ### 接单程序容量核对
 
 本机操作员在写代码机或评审机调整接单容量前后，均使用本节；本节是接单实例约束的唯一操作说明。
