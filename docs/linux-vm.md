@@ -210,7 +210,7 @@ chmod 755 "$HOME/.local/bin/agent-autoloop"
 
 这是 Node 自带 TypeScript 支持的程序，不需要 `npm install`。上面的启动器用绝对路径选 Node，不改变测试用的 `node`。Mac 上复用已安装的 Node（要求 >=24；试用用过 Node 26），使用同一固定 tag，按上游该 tag 的 [INSTALL.md](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/INSTALL.md)和 [正式配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md)配置中台；`hub.listen` 只用 `127.0.0.1:3350`，Mac 不配 worker。中台的 owner/channel Key 留在 Mac，guest 只领 worker Key。通知只保留 OpenClaw 一个通道，桌面通知关闭；不改现有 OpenClaw 程序。
 
-在 Mac 本机设置中生成一个专用于新 guest 的 worker 身份（不复用试验 worker），通过非公开本机操作交给 guest。guest 的 `~/.agent-autoloop/config.json` 只需 `url`、`worker.name`、`worker.key`，字段见上游 `host/config.ts`；地址为 `http://host.lima.internal:3350`。文件 600、父目录 700，不放 `hub`、`owner` 或 `channels`。不要把 Key 填进公开示例、终端录屏或命令行参数。
+在 Mac 本机设置中生成一个专用于新 guest 的 worker 身份（不复用试验 worker），通过非公开本机操作交给 guest。guest 的 `~/.agent-autoloop/config.json` 只需 `url`、`worker.name`、`worker.key`，字段定义见 [上游协议入口](#上游协议入口)；地址为 `http://host.lima.internal:3350`。文件 600、父目录 700，不放 `hub`、`owner` 或 `channels`。不要把 Key 填进公开示例、终端录屏或命令行参数。
 
 确认从 guest 连通中台，Mac 本地核实监听地址仍是回环地址；不改为 `0.0.0.0`，不挂载目录，不开隧道。步骤 1 已禁用 guest 到 Mac 的自动端口转发；guest 主动访问中台不受此限制。网络访问不是目录隔离检查能证明的事实，需要真机复验。
 
@@ -243,7 +243,7 @@ systemctl enable --now agent-autoloop
 
 ### 上游协议入口
 
-固定上游版本及配置手册见本节安装步骤。派活组准入与 lane 协议源码为 [kernel/decide.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts)，中台运行与事件表结构为 [host/state.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/state.ts)。其他手册、目录和源码注释只指向本入口，不另列版本或源码文件清单。版本链接与 `AUTOLOOP_TAG` 的一致性由 `tests/test_vm_isolation.py` 的 `test_release_references_track_their_definitions` 检查。
+固定上游版本及配置手册见本节安装步骤。派活组的 `parallel` 字段、准入与 lane 协议源码为 [kernel/decide.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts)，中台运行与事件表结构为 [host/state.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/state.ts)。接单设置字段见下方 [接单程序容量核对](#接单程序容量核对) 的设置格式入口。其他手册、目录和源码注释只指向本入口，不另列版本或源码文件清单。版本链接与 `AUTOLOOP_TAG` 的一致性由 `tests/test_vm_isolation.py` 的 `test_release_references_track_their_definitions` 检查。
 
 ### 接单程序容量核对
 
