@@ -94,3 +94,18 @@ test('every tier offers the entire randomized candidate pool', () => {
     assert.equal(plan.selection, 'random');
   }
 });
+
+test('restored Codex candidate is available in every tier and remains independent of builders', () => {
+  for (const files of [['README.md'], ['bin/tool'], ['bin/subcodex']]) {
+    assert.ok(reviewPlan(files, policy).order.includes('subcodex'),
+      `Codex missing from ${files.join(',')} candidate pool`);
+    for (const [login, builder] of Object.entries(policy.builders)) {
+      const input = facts(['openai'], files);
+      input.pushes.actors = [login];
+      const state = decide(input, policy).review_state;
+      const ownFamily = builder.family === 'openai';
+      assert.equal(state.excluded.includes('openai'), ownFamily, login);
+      assert.equal(state.reviewed_families.includes('openai'), !ownFamily, login);
+    }
+  }
+});
