@@ -107,6 +107,12 @@ DATA_ENTRIES = (
         'keep_days': None,
     },
     {
+        'name': 'review-labels',
+        'purpose': '评审标签触发的游标、按事件去重与不派原因记录（评审机），不按天数删除。',
+        'kind': '运行目录',
+        'keep_days': None,
+    },
+    {
         'name': 'logs',
         'purpose': '任务和评审留下的日志。',
         'kind': '工作产物',

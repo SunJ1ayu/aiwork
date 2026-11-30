@@ -262,11 +262,11 @@ bash bin/rust-check-review-tooling
 
 任一步失败停止切换，记录具体版本与结果交汇总；不要把未验证项写成已通过。
 
-评审交接适配器的仓库与本机边界、安装设置见 [评审交接入口](review-handoff.md)。
+评审交接适配器的仓库与本机边界、安装设置见 [评审派发入口](review-handoff.md)。
 
 ### 评审交接并行验收
 
-本节是评审交接更新后的操作步骤；以下步骤尚未由本次执行方在评审机真机验证。配置字段、容量与恢复语义只见 [评审交接入口](review-handoff.md)。以下由业主在 Mac 和评审机操作，执行方不登录评审机，不修改任何机器配置。
+本节是评审交接更新后的操作步骤；以下步骤尚未由本次执行方在评审机真机验证。配置字段、容量与恢复语义只见 [评审派发入口](review-handoff.md)。以下由业主在 Mac 和评审机操作，执行方不登录评审机，不修改任何机器配置。
 
 1. 按 [业主决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7101735047)，先在 Mac 将评审机内存加到 6 GiB，核对 guest 实际可用内存；保持写代码机和评审机的隔离。停止旧评审入口接新单，等待旧轮次退出，保留原设置和运行记录，按交接入口说明完成升级。
 2. 按业主决定的目标轮数核对三处：评审机原 SETTINGS 的 `concurrency`（定义见交接入口）；Mac 中台评审组的同时上限；评审机接单程序 `~/.agent-autoloop/config.json` 的 `worker.capacity`。第三处是外部 agent-autoloop 的本机设置，读取与传递见固定安装版本的 [host/config.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[host/up.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts)，执行容量判断见 [worker/worker.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts)。三处分别控制入口准入、中台派发、接单机器容量，跨两个程序和两台机器，不能仅在本仓库收成一个设置；不复制上游程序或兜底值。以后调整轮数，逐一核对三处，不改代码。接单程序启动时读取设置，修改后由业主按原服务方式重启，并核对服务账号、实际配置位置与运行版本；不要启动第二个接单实例。核对发布账号、普通腿账号和命名空间能力，记录运行的 main 提交；不公开配置内容。
@@ -277,7 +277,7 @@ bash bin/rust-check-review-tooling
 
 ### 评审发布验收
 
-发布边界和实现入口见 [评审交接入口](review-handoff.md)。以下尚未由本次执行方在评审机真机运行；合并后由业主在独立验收环境操作，不改生产凭证、发布记录或权限，不在正式 PR 上制造故障。
+发布边界和实现入口见 [评审派发入口](review-handoff.md)。以下尚未由本次执行方在评审机真机运行；合并后由业主在独立验收环境操作，不改生产凭证、发布记录或权限，不在正式 PR 上制造故障。
 
 1. 更新后记录实际运行的 main 提交、GitHub CLI 版本、发布机器人身份和验收 PR 的当前 head。运行离线全套测试，确认目标环境加载的是本次实现。
 2. 用独立假 GitHub 服务和假令牌运行正式发布器：在连接建立前拒绝连接、在 TLS 握手时停顿，分别核对连接阶段错误被发布器正确分类，退避后恢复服务，确认只生成一份评审。取令牌故障使用独立测试入口，不破坏真实角色设置。记录调用次数和退出结果。

@@ -47,6 +47,10 @@ export function validatePolicy(p) {
   if (!Array.isArray(p?.judging_surface) || !Array.isArray(p?.high)) bad.push("judging_surface/high");
   if (!Number.isInteger(p?.high_min_families) || p.high_min_families < 2) bad.push("high_min_families");
   if (typeof p?.merge_label !== "string" || !p.merge_label) bad.push("merge_label");
+  // 评审标签（评审标签触发读的标签名）：配了就得能读；没配的项目不因此不合法。
+  if (p && Object.hasOwn(p, "review_label") && (typeof p.review_label !== "string" || !p.review_label)) {
+    bad.push("review_label");
+  }
   // Builder 不能在名单里:不然它能自己把自己的 PR 合进去
   const requesters = p?.merge_requesters;
   if (!Array.isArray(requesters) || !requesters.every((m) => typeof m === "string" && m && !Object.hasOwn(p?.builders ?? {}, m))) {

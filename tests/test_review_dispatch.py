@@ -194,21 +194,26 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(self.calls, ['a'])
 
     def test_block_is_a_completed_review_but_not_a_pass(self):
+        # 「还差几家」按合格 PASS 算：BLOCK 交卷后目标位仍空着，要继续补派；
+        # 交卷的家族不重复派。
         state = view(target=2, order=['a', 'b', 'c'])
         calls = []
-        first_done = threading.Event()
+        lock = threading.Lock()
+        verdicts = {'a': ('deepseek', False), 'b': ('moonshot', True), 'c': ('xiaomi', True)}
         def run(leg, model, head):
-            calls.append(leg)
-            if leg == 'a':
-                result_frame(state, [], ['deepseek'], False, False, 1)
-                first_done.set()
-            else:
-                self.assertTrue(first_done.wait(2))
-                result_frame(state, ['moonshot'], ['deepseek', 'moonshot'], True, True, 0)
+            with lock:
+                calls.append(leg)
+                family, passed = verdicts[leg]
+                reviewed = state['reviewed_families'] + [family]
+                passes = state['pass_families'] + ([family] if passed else [])
+                result_frame(state, passes, reviewed, len(passes) >= 1, len(passes) >= 2,
+                             2 - len(passes))
             return {'ok': True, 'url': 'https://github.com/example/review'}
         result = dispatch(lambda family: state.copy(),
-                          lambda leg: ({'a': 'deepseek', 'b': 'moonshot', 'c': 'xiaomi'}[leg], None), run, 'openai')
-        self.assertEqual(set(calls), {'a', 'b'})
+                          lambda leg: (verdicts[leg][0], None), run, 'openai')
+        self.assertEqual(len(calls), 3, 'BLOCK 占满目标位、合格 PASS 不够时仍补派')
+        self.assertEqual(set(calls), {'a', 'b', 'c'})
+        self.assertEqual(set(result['reviewed_families']), {'deepseek', 'moonshot', 'xiaomi'})
         self.assertTrue(result['target_met'])
         self.assertTrue(result['minimum_met'])
 

@@ -535,7 +535,9 @@ export function decide(facts, policy) {
   const directMerge = { enabled: Boolean(policy.review_dispatch), ok: Boolean(policy.review_dispatch) && directReasons.length === 0, reasons: directReasons };
 
   const minimumMet = reviewOk && highOk;
-  const missingTarget = Math.max(0, plan.target - reviewed.size);
+  // 「还差几家」和直接合并目标同一口径：按合格 PASS 算。BLOCK、需要更多信息
+  // 也是完整交卷（占 reviewed），但不占目标位；合格 PASS 不够时照样补派。
+  const missingTarget = Math.max(0, plan.target - passFamilies.length);
   const verdictLine = (() => {
     if (!ciOk) return pending ? "等 CI" : baseMoved ? "不放行:目标分支改过,CI 要在新目标上重跑" : "不放行:CI 没通过";
     if (!reviewOk) return "不放行:缺合格评审";

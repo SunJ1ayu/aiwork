@@ -182,6 +182,16 @@ test("策略保留 Builder 家族登记，轮数功能可选且必须完整", ()
   assert.throws(() => validatePolicy({ ...policy, modification_rounds: { ...rounds, summary_account: baseline.owner } }), /modification_rounds/);
 });
 
+test("评审标签配了就必须是非空字符串，没配照旧合法", () => {
+  // review_label 是评审标签触发（review-auto-worker --labels）读的标签名；
+  // 配了就得能读，没配的项目不因此不合法。
+  assert.doesNotThrow(() => validatePolicy({ ...policy, review_label: "aiwork:review" }));
+  assert.doesNotThrow(() => validatePolicy({ ...baseline }));
+  for (const review_label of ["", 42, null, ["aiwork:review"]]) {
+    assert.throws(() => validatePolicy({ ...policy, review_label }), /review_label/);
+  }
+});
+
 test("summary skill 的唯一定义直接生成格式对照用例", () => {
   const skill = read("../workflow/skills/summary/SKILL.md");
   const match = /```aiwork-summary-schema\n([\s\S]*?)\n```/.exec(skill);

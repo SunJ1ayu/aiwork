@@ -89,18 +89,23 @@ def main_policy(api, token, repository):
 
 def builder_for(pr, requests, policy):
     head = pr['head']['sha']
-    claimed = requests.get(head, set())
-    if not claimed:
-        raise ValueError('PR head changed since request; no review dispatched')
-    if len(claimed) != 1:
-        raise ValueError('conflicting builder families for current PR head')
     author = (pr.get('user') or {}).get('login')
     if not isinstance(author, str) or not author:
         raise ValueError('PR author missing from GitHub metadata')
     family = policy['builders'].get(author)
-    if family is not None:
-        if claimed != {family}:
-            raise ValueError('requested builder family disagrees with main policy for PR author')
+    if requests is not None:
+        claimed = requests.get(head, set())
+        if not claimed:
+            raise ValueError('PR head changed since request; no review dispatched')
+        if len(claimed) != 1:
+            raise ValueError('conflicting builder families for current PR head')
+        if family is not None:
+            if claimed != {family}:
+                raise ValueError('requested builder family disagrees with main policy for PR author')
+            return head, author, family, family
+    elif family is not None:
+        # 评审标签是明确要求，没有交接请求声明可核对；家族仍只按 main
+        # 策略的作者注册决定，不来自事件或启动参数。
         return head, author, family, family
 
     # review-pr requires a family argument. An unregistered author must not
@@ -244,12 +249,21 @@ def finished_record(path, head, number):
     return None
 
 
+def auto_shield(record, head, number):
+    # 自动派的挡板：同一 head 成功交接过就不重复派。明确补派会把成功记录改写成
+    # started/失败记录，成功标记（completed_entry_exit）随记录带上，挡板不失效。
+    if not (record and type(record.get('pr')) is int and record['pr'] == number
+            and record.get('head') == head):
+        return False
+    return ((record.get('state') == 'finished' and record.get('entry_exit') == 0)
+            or record.get('completed_entry_exit') == 0)
+
+
 def completed_requests(control, requests, number):
     # Do not let one old success swallow a coalesced request for an unseen head.
     for head in requests:
         preserve_legacy(control / (head + '.json'), None, number, head)
-        record = finished_record(control / (head + '.json'), head, number)
-        if record is None or record['entry_exit'] != 0:
+        if not auto_shield(read_record(control / (head + '.json')), head, number):
             return False
     return True
 
@@ -257,7 +271,11 @@ def completed_requests(control, requests, number):
 def committed_attempt(control, directory, requests, number):
     # The persistent head record is the commit point. A timeout or output error
     # after that point must report that result, not invent a second outcome.
-    for head in requests:
+    # Label rounds have no request heads; every head record in the control
+    # directory belongs to this PR and can carry the commit point.
+    heads = requests if requests is not None else [
+        path.stem for path in control.glob('*.json') if re.fullmatch(r'[0-9a-f]{40}', path.stem)]
+    for head in heads:
         record = finished_record(control / (head + '.json'), head, number)
         if record and record.get('attempt') == directory.name:
             return record
@@ -315,7 +333,7 @@ def run_dispatch(command, env, timeout, locks):
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def dispatch_attempt(settings, requests, number, directory, control):
+def dispatch_attempt(settings, requests, number, directory, control, explicit=False):
     source = Path(settings['checkout']).resolve()
     env = dict(os.environ, PATH=str(Path(settings['programs']).resolve()) + ':' + str(source / 'bin') + ':/usr/local/bin:/usr/bin:/bin')
     repo = prepare_checkout(source, directory, env)
@@ -342,7 +360,9 @@ def dispatch_attempt(settings, requests, number, directory, control):
     with locked(control / (head + '.lock')):
         preserve_legacy(record, directory, number, head)
         previous = read_record(record)
-        if (completed := finished_record(record, head, number)) and completed['entry_exit'] == 0:
+        # 成功记录只挡自动派（#245 第 3 条）：可信账号贴评审标签是明确的
+        # 补派请求，同一 head 已成功也要能再派；自动派仍只派一轮。
+        if auto_shield(previous, head, number) and not explicit:
             print('没事可做：同一 PR 同一 head 已交接，不重复派腿。')
             return
         if record.exists():
@@ -353,6 +373,10 @@ def dispatch_attempt(settings, requests, number, directory, control):
                  'aiwork_main': subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip(),
                  'attempt': directory.name,
                  'started_at': datetime.now(timezone.utc).isoformat(), 'state': 'started'}
+        if auto_shield(previous, head, number):
+            # 明确补派改写成功记录时把成功标记带上：这一轮失败或中断后，自动派
+            # 不能把同一 head 当没交接过再派一整轮。
+            facts['completed_entry_exit'] = 0
         write_record(record, facts)
         print('Verified formal review started: ' + json.dumps(facts), flush=True, file=sys.stderr)
         result = subprocess.run(command_for(base, number, head, dispatch_family), env=env,
@@ -376,46 +400,43 @@ def dispatch_attempt(settings, requests, number, directory, control):
         print_result(facts)
 
 
-def main():
-    os.umask(0o077)
-    internal = sys.argv[1] == '--attempt'
-    args = sys.argv[2:] if internal else sys.argv[1:]
-    context = json.loads(Path(args[0]).read_text())
-    settings = load_settings(args[1])
-    repository = settings['repository']
-    number, requests = requested_pr(context, repository, settings['event_source'])
+def handoff_control(repository, number):
+    # 两种触发共用同一控制目录：容量、锁和按 head 的成功记录只有一份。
     # Coordination survives output retention. Each attempt is one independently
     # aged tasks unit; no retained output directory contains the live lock.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from _aiwork_config import data_path
     root = data_path('review-handoffs')
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    key = hashlib.sha256(repository.encode()).hexdigest() + '-' + str(number)
-    control = root / key
+    control = root / (hashlib.sha256(repository.encode()).hexdigest() + '-' + str(number))
     control.mkdir(mode=0o700, exist_ok=True)
-    if internal:
-        def deadline(signum, frame):
-            # Ordinary network/Git retry handlers catch OSError/Exception. A
-            # deadline must exit even if the supervising parent was killed.
-            raise SystemExit(124)
-        signal.signal(signal.SIGALRM, deadline)
-        signal.alarm(settings['timeout_seconds'])
-        dispatch_attempt(settings, requests, number, Path(args[2]), control)
-        return
-    # Serialize requests for one PR before admission, so duplicates cannot
-    # consume every capacity slot while waiting for the active head.
+    return root, control
+
+
+def arm_deadline(settings):
+    def deadline(signum, frame):
+        # Ordinary network/Git retry handlers catch OSError/Exception. A
+        # deadline must exit even if the supervising parent was killed.
+        raise SystemExit(124)
+    signal.signal(signal.SIGALRM, deadline)
+    signal.alarm(settings['timeout_seconds'])
+
+
+def run_review_round(settings, settings_path, number, *, requests, explicit, attempt_argv):
+    # 一个派评审轮次的执行入口，各种触发共用：锁、容量、独立检出、隔离执行、
+    # 收尾记录。下一单把 #156 的触发接上来时也走这里。
+    root, control = handoff_control(settings['repository'], number)
     with locked(control / 'request.lock') as request_lock:
-        if completed_requests(control, requests, number):
+        if not explicit and completed_requests(control, requests, number):
             print('没事可做：同一 PR 同一 head 已交接，不重复派腿。')
-            return
-        with capacity(root, args[1]) as slot:
+            return None
+        with capacity(root, settings_path) as slot:
+            from _aiwork_config import data_path
             tasks = data_path('tasks')
             tasks.mkdir(mode=0o700, parents=True, exist_ok=True)
             directory = Path(tempfile.mkdtemp(prefix='review-handoff-' + str(number) + '-', dir=tasks))
-            command = [sys.executable, str(Path(__file__).resolve()), '--attempt',
-                       str(Path(args[0]).resolve()), str(Path(args[1]).resolve()), str(directory)]
-            result = run_dispatch(command, dict(os.environ), settings['timeout_seconds'],
-                                  [request_lock, slot])
+            result = run_dispatch(attempt_argv(directory), dict(os.environ),
+                                  settings['timeout_seconds'], [request_lock, slot])
             # The child only emits public facts and sanitized failures. Raw
             # subprocess stderr is never copied into the public receipt.
             committed = committed_attempt(control, directory, requests, number)
@@ -427,11 +448,256 @@ def main():
                     raise
             if committed is not None:
                 print_result(committed)
-                return
+                return committed
             print(result.stdout, end='')
             if result.returncode:
                 print('评审交接未完成；本次已终止，记录保留，等待处理。')
                 raise ValueError('handoff attempt failed or exceeded its deadline')
+            return None
+
+
+def round_handled(exit_code):
+    # 「派成没有」看这一轮的结果（review-pr --auto 的退出码），不看有没有抛错：
+    # 0 收尾或到底线、2 派完但合格 PASS 不到底线都算这一轮处理过；1 提交点之后
+    # 停住和其余退出码不算，要再派/按失败退出。退出码含义归 review-pr，这里只读。
+    return exit_code in (0, 2)
+
+
+class LabelReason:
+    """评审标签事件的处理原因；不派的都记在评审机的记录里，能查。"""
+    BASELINE = 'baseline_skipped'
+    DISPATCH = 'dispatch'
+    UNTRUSTED = 'untrusted_actor'
+    NOT_A_PR = 'not_a_pull_request'
+    NOT_OPEN = 'pr_not_open'
+    LABEL_ABSENT = 'label_absent'
+
+
+def review_label_name(policy):
+    # 标签名只认 main 策略这一处；缺失时不猜、不扫。
+    label = policy.get('review_label')
+    if not isinstance(label, str) or not label:
+        raise ValueError('main policy is missing review_label')
+    return label
+
+
+def label_trusted_accounts(policy):
+    # 贴标签的人只认 main 策略的 owner 和汇总账号，不认标签来源的本机设置。
+    trusted = {str(policy['owner']).lower()}
+    summary = (policy.get('modification_rounds') or {}).get('summary_account')
+    if isinstance(summary, str) and summary:
+        trusted.add(summary.lower())
+    return trusted
+
+
+def label_reason(current, label, trusted, actor):
+    # 是不是 PR、开没开、标签在不在只认拉取时的当前 PR 状态；事件载荷只是
+    # 事件身份（事件号、贴的人），里面的 issue 副本可能过期或改了形状，不看。
+    if 'pull_request' not in current:
+        return LabelReason.NOT_A_PR
+    if current.get('state') != 'open':
+        return LabelReason.NOT_OPEN
+    if str(actor or '').lower() not in trusted:
+        return LabelReason.UNTRUSTED
+    # 标签摘掉（拉取时 PR 上已不在）= 请求撤回：还没派成的事件不再重试、记终态，
+    # 重新贴是新事件、新请求（与写代码派活的 label_absent 同一口径）。
+    if label not in {item.get('name') for item in current.get('labels') or []}:
+        return LabelReason.LABEL_ABSENT
+    return LabelReason.DISPATCH
+
+
+def label_cursor(cursor, newest, pending):
+    # 游标只越过真正处理完的事件：没派出去的事件留在游标后面，下次扫描还能派。
+    if pending:
+        return min(pending) - 1
+    return newest if cursor is None else max(int(cursor), newest)
+
+
+def label_plan(state, events, label, trusted, current):
+    # 同一 head 上贴一次只派一轮：一个事件号只评估一次，重复投递不再派。
+    # 没真正派出去的事件不记成已派——已派的记录由扫描层在派成功后落盘。
+    # 事件只当触发信号（事件号、贴的人）；是不是 PR、开没开、标签在不在由
+    # current(number) 读拉取时的当前状态，不看事件载荷。整表按事件号过滤，
+    # 不靠接口返回顺序。
+    cursor = state.get('cursor')
+    baseline = state.get('baseline')
+    records = state.setdefault('records', {})
+    rounds = []
+    stalled = []
+    seen = set()
+    ours = sorted((event for event in events
+                   if event.get('event') == 'labeled'
+                   and (event.get('label') or {}).get('name') == label),
+                  key=lambda event: int(event['id']))
+    for event in ours:
+        key = str(int(event['id']))
+        if key in seen or key in records or (cursor is not None and int(event['id']) <= int(cursor)):
+            continue
+        seen.add(key)
+        number = (event.get('issue') or {}).get('number')
+        actor = (event.get('actor') or {}).get('login')
+        if type(number) is not int:
+            records[key] = {'reason': LabelReason.NOT_A_PR, 'actor': actor, 'number': number}
+            continue
+        try:
+            now = current(number)
+        except Exception:
+            # 当前状态读不到的不判不记、游标不越过，下次扫描再读；不带走其余各张。
+            stalled.append(int(event['id']))
+            continue
+        reason = label_reason(now, label, trusted, actor)
+        if reason == LabelReason.DISPATCH and (
+                cursor is None or (baseline is not None and int(event['id']) <= int(baseline))):
+            # 装好监听前贴的标签不追溯派，只记原因（先接监听、再贴标签）。
+            # 「历史」按事件哪次进表算、不按哪次判上算：状态全新那次扫描见到的
+            # 事件，哪怕当时读不到当前状态、留到以后哪次扫描才判上，也照旧只定
+            # 基线（读失败停在游标后不判不记，不会漂成新请求）。
+            reason = LabelReason.BASELINE
+        if reason == LabelReason.DISPATCH:
+            rounds.append({'event_id': int(event['id']), 'number': number, 'actor': actor})
+            continue
+        records[key] = {'reason': reason, 'actor': actor, 'number': number}
+    ids = [int(event['id']) for event in events]
+    newest = max(ids) if ids else 0
+    if cursor is None:
+        # 状态全新那次扫描见到的事件都算装监听前的历史标签：记下表界，读失败
+        # 留到下次扫描的那些也按历史判，不因游标先行而漂成新请求。
+        state['baseline'] = newest
+    state['cursor'] = label_cursor(cursor, newest, [spec['event_id'] for spec in rounds] + stalled)
+    return {'state': state, 'rounds': rounds, 'stalled': stalled}
+
+
+def label_fetch(api, token, repository):
+    # 不靠接口返回顺序：整表取回（翻页到底），先后由 label_plan 按事件号过滤。
+    # 代价是每次扫描翻完整个事件表（约每 100 条一页），换「接口哪天改成旧在前
+    # 也不漏派」。
+    return list(api['github_items'](token, f'repos/{repository}/issues/events'))
+
+
+def read_label_state(path):
+    # 坏状态按「全新」处理 = 定基线不派，宁可漏派（重新贴标签）也不重复派。
+    try:
+        record = json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return {'cursor': None, 'records': {}}
+    if not isinstance(record, dict) or not isinstance(record.get('records'), dict):
+        return {'cursor': None, 'records': {}}
+    record.setdefault('cursor', None)
+    return record
+
+
+def label_scan(settings_path, *, api=None, run_round=None):
+    # 评审标签是派评审入口的第一种新触发：一次扫描处理完新事件。派成一个记
+    # 一个（没派成的不记成已派），一张这一轮失败不影响其余各张照常派；没派成
+    # 的事件留在游标后面，下次扫描还会派，不用重新贴标签。锁罩住整次扫描：
+    # 并发扫描不会把同一批没派成的事件派两轮。只捕 Exception——SIGINT 之类
+    # 的系统退出要照常把整次扫描停下。
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from _aiwork_config import data_path
+    settings = load_settings(settings_path)
+    repository = settings['repository']
+    folder = data_path('review-labels')
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = hashlib.sha256(repository.encode()).hexdigest()
+    with locked(folder / (key + '.lock')):
+        if api is None:
+            api = runpy.run_path(str(Path(__file__).resolve().parent / 'review-pr'),
+                                 run_name='review_label_trigger')
+        token = api['_leg_session'].network_read(lambda: api['review_token'](repository))
+        policy, blob = main_policy(api, token, repository)
+        label = review_label_name(policy)
+        trusted = label_trusted_accounts(policy)
+        record_path = folder / (key + '.json')
+        state = read_label_state(record_path)
+        events = label_fetch(api, token, repository)
+        cached_current = {}
+
+        def current(number):
+            # 当前 PR 状态按号现取、每号一次；历史已判事件在计划层就被跳过，不重取。
+            if number not in cached_current:
+                cached_current[number] = api['github'](token, f'repos/{repository}/issues/{number}')
+            return cached_current[number]
+
+        plan = label_plan(state, events, label, trusted, current)
+        for event_id in plan['stalled']:
+            print('评审标签第 ' + str(event_id) + ' 号事件读不到 PR 当前状态，本次不判不记、'
+                  '游标不越过，下次扫描再读。', flush=True)
+        newest = max((int(event['id']) for event in events), default=0)
+        write_record(record_path, plan['state'])
+        runner = run_round or (lambda run_settings, spec: label_run_round(settings_path, run_settings, spec))
+        pending = [spec['event_id'] for spec in plan['rounds']] + list(plan['stalled'])
+        for spec in plan['rounds']:
+            try:
+                outcome = runner(settings, spec)
+            except Exception as error:
+                # 对外只留事件号和异常类型名，不带路径和正文。
+                print('评审标签第 ' + str(spec['event_id']) + ' 号事件这一轮失败，'
+                      '本次扫描继续；没派成的事件不记成已派，下次扫描再派：'
+                      + type(error).__name__, flush=True)
+                continue
+            # 「派成没有」看这一轮的结果，不看有没有抛错（自定义 run_round 桩也按
+            # 契约返回这一轮结果）：0/2 记成已派并把退出码记进记录（记录里看得出
+            # 这一轮的结果，2 = 派完但合格 PASS 不到底线，要再来一轮就重新贴标签）；
+            # 1（提交点之后停住）不算派成，不记已派、游标不越过，下次扫描再派。
+            if not round_handled(outcome):
+                print('评审标签第 ' + str(spec['event_id']) + ' 号事件这一轮没派成，'
+                      '不记成已派，下次扫描再派。', flush=True)
+                continue
+            plan['state']['records'][str(spec['event_id'])] = {
+                'reason': LabelReason.DISPATCH, 'actor': spec['actor'], 'number': spec['number'],
+                'entry_exit': outcome}
+            pending.remove(spec['event_id'])
+            plan['state']['cursor'] = label_cursor(plan['state'].get('cursor'), newest, pending)
+            write_record(record_path, plan['state'])
+    return plan
+
+
+def label_run_round(settings_path, settings, spec):
+    # 贴标签是明确要求：不看交接请求声明，成功记录不挡（补派/重派/补审都走这）；
+    # 派发和去重与执行方交接同一套。返回这一轮的结果（提交点记录里的 entry_exit，
+    # 即 review-pr --auto 的退出码）；没有提交点就是没派成，回 1。
+    number = int(spec['number'])
+    committed = run_review_round(settings, settings_path, number, requests=None, explicit=True,
+                     attempt_argv=lambda directory: [
+                         sys.executable, str(Path(__file__).resolve()), '--label-attempt',
+                         str(Path(settings_path).resolve()), str(number), str(directory)])
+    return committed['entry_exit'] if isinstance(committed, dict) else 1
+
+
+def main():
+    os.umask(0o077)
+    mode = sys.argv[1]
+    if mode == '--labels':
+        label_scan(sys.argv[2])
+        return
+    internal = mode in ('--attempt', '--label-attempt')
+    args = sys.argv[2:] if internal else sys.argv[1:]
+    if mode == '--label-attempt':
+        settings = load_settings(args[0])
+        number = int(args[1])
+        _, control = handoff_control(settings['repository'], number)
+        arm_deadline(settings)
+        dispatch_attempt(settings, None, number, Path(args[2]), control, explicit=True)
+        return
+    context = json.loads(Path(args[0]).read_text())
+    settings = load_settings(args[1])
+    repository = settings['repository']
+    number, requests = requested_pr(context, repository, settings['event_source'])
+    if internal:
+        _, control = handoff_control(repository, number)
+        arm_deadline(settings)
+        dispatch_attempt(settings, requests, number, Path(args[2]), control)
+        return
+    committed = run_review_round(settings, args[1], number, requests=requests, explicit=False,
+                     attempt_argv=lambda directory: [
+                         sys.executable, str(Path(__file__).resolve()), '--attempt',
+                         str(Path(args[0]).resolve()), str(Path(args[1]).resolve()),
+                         str(directory)])
+    # 同类一起扫：交接入口的退出码也看这一轮的结果，不把「正常返回」当成功。
+    # entry_exit 0/2 是这一轮处理完的结果（回执照旧如实带 entry_exit），其余
+    # （含提交点之后停住）按失败退出，与异常路径同一条失败通道。
+    if isinstance(committed, dict) and not round_handled(committed['entry_exit']):
+        sys.exit(1)
 
 
 if __name__ == '__main__':
