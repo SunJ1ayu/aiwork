@@ -8,17 +8,23 @@
 
 ## 写代码容量
 
-同一次调整要核对下面三处，不能只改中台。三处是不同程序的限制，不靠复制源码合成一个字段；记录业主选定的目标和每处生效结果，只留本机。
+写代码容量分成两个数：**同时开着几单**与**同时跑几单**。两者分开写、分开设，不要求相等；记录业主分别选定的目标和每处生效结果，只留本机。
 
-| 在哪里 | 名称与定义入口 | 怎么核对 |
-| --- | --- | --- |
-| 派活宿主标签来源的仓库外 JSON | `max_active`，计数与校验见 [`capacity`、`Backend.busy`](../bin/_label_dispatch.py)；配置定位见 [Mac 安装入口](mac-host.md#安装与本机设置) | 用已加载的启动项找到 `--config`，运行 `--preview`，对照占位与中台运行记录；预演不能证明接单程序并行 |
-| 派活宿主中台 | 写代码规则组的同时上限，以及家族规则所属组、执行方；按 [固定上游的正式配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md) 查看与修改 | 用安装版本的状态和路由预演核对实际组、规则和队列，不只看设置文件 |
-| 写代码机接单程序 | 实际服务账号的本机 `config.json` 中 `worker.capacity`；读取与执行见固定版上游 [host/config.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[host/up.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts)、[worker/worker.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts) | 从服务的账号、HOME 和启动参数定位配置；启动时读取，改后由操作员按原服务方式重启并检查只有一个实例，不能靠中台页面证明本地值生效 |
+同时开着几单由标签来源的 `max_active` 限制，算仍占名额的单，包括等评审、等批准、等卡片答复，以及执行已结束但标签还没摘的单；不能把进程退出当作释放名额。精确计数和释放条件见下表的程序入口。
 
-调大前先只读核对可用内存、磁盘及在跑任务的峰值；资源不足交业主。按目标配套这三处，留意其他规则也占用容量；不通过取消在办任务或清空状态腾位置。重启、停止接单等机器操作由操作员按授权执行。
+同时跑几单由中台写代码组的同时上限（`parallel`）和写代码机的 `worker.capacity` 限制，算机器同时执行的单，这两处要配套。开着的单可能在等待，不能要求它们全部同时运行。
 
-真单验收沿用 [Mac 本机验收](mac-host.md#合并后本机验收)，同时补看接单机器：多张不同 issue 的已授权任务实际重叠，开始时间、进程、中台状态一致，同一 issue 没有重复轮次；满额后的任务排队，原任务收尾后才接下一单。全过程记录内存峰值、交换区及内核内存不足记录。字段一致、心跳恢复和重启成功都不代替这项验收；结果记到本次部署对应的待办，历史缺口见 [#215](https://github.com/SunJ1ayu/aiwork/issues/215)。
+| 哪个数 | 在哪里 | 名称与定义入口 | 怎么核对 |
+| --- | --- | --- | --- |
+| 同时开着几单 | 派活宿主标签来源的仓库外 JSON | `max_active`，计数与校验见 [`capacity`、`Backend.busy`](../bin/_label_dispatch.py)；配置定位见 [Mac 安装入口](mac-host.md#安装与本机设置) | 用已加载的启动项找到 `--config`，运行 `--preview`，对照持久占位、等待状态与中台轮次；按开着的单计数，预演不能证明接单程序并行 |
+| 同时跑几单 | 派活宿主中台 | 写代码规则组的同时上限，以及家族规则所属组、执行方；按 [固定上游的正式配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md) 查看与修改 | 用安装版本的状态和路由预演核对实际组、规则和队列，不只看设置文件 |
+| 同时跑几单 | 写代码机接单程序 | 实际服务账号的本机 `config.json` 中 `worker.capacity`；读取与执行见固定版上游 [host/config.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[host/up.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts)、[worker/worker.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts) | 从服务的账号、HOME 和启动参数定位配置；启动时读取，改后由操作员按原服务方式重启并检查只有一个实例，不能靠中台页面证明本地值生效 |
+
+调大同时运行数前先只读核对可用内存、磁盘及在跑任务的峰值；资源不足交业主。核对时，开着的单按标签来源的名额口径看，运行的单按中台和接单程序的实际进程看，留意其他规则也占用容量；不通过取消在办任务或清空状态腾位置。重启、停止接单等机器操作由操作员按授权执行。
+
+开着的单以查询历史和占位记录验收：等待期间名额仍保留，满足规则入口的释放条件后才放出名额；不因机器空闲而清掉等待中的单。
+
+同时运行数的真单验收沿用 [Mac 本机验收](mac-host.md#合并后本机验收)，同时补看接单机器：多张不同 issue 的已授权任务实际重叠，开始时间、进程、中台状态一致，同一 issue 没有重复轮次；满额后的任务排队，原任务收尾后才接下一单。全过程记录内存峰值、交换区及内核内存不足记录。字段一致、心跳恢复和重启成功都不代替这项验收；结果记到本次部署对应的待办，历史缺口见 [#215](https://github.com/SunJ1ayu/aiwork/issues/215)。
 
 ## 评审容量
 
