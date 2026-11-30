@@ -295,6 +295,33 @@ class ScanRecords(unittest.TestCase):
                                   run_round=record_round(rounds))
                 self.assertEqual(rounds, [], '同一事件号只派一轮')
 
+    def test_read_failure_on_the_first_scan_still_only_sets_the_baseline(self):
+        # 状态全新（首次装监听）：第一次扫描读这张 PR 当前状态失败，这条装监听前
+        # 就贴着的历史标签不因读失败漂成新请求——下一次扫描读得到、PR 开着、
+        # 标签还在也照旧只定基线、记 baseline_skipped，不派。
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            settings_path = root / 'settings.json'
+            settings_path.write_text(json.dumps(
+                {'checkout': str(root), 'programs': str(root),
+                 'repository': 'example/repo', 'event_source': 'trusted'}))
+            events = [labeled(70)]
+            current = {}
+            api = policy_api({'github_items': lambda token, endpoint: iter(events)},
+                             current=current)
+            record_path = root / 'data' / 'review-labels' / (
+                hashlib.sha256(b'example/repo').hexdigest() + '.json')
+            rounds = []
+            with patch('_aiwork_config.data_path', side_effect=lambda name: root / 'data' / name):
+                worker.label_scan(settings_path, api=api, run_round=record_round(rounds))
+                self.assertEqual(rounds, [], '状态全新、第一次读失败：不判不记，也不派')
+                current[7] = issue()
+                worker.label_scan(settings_path, api=api, run_round=record_round(rounds))
+                self.assertEqual(rounds, [], '下一次扫描读得到也不派：历史标签只定基线')
+                saved = json.loads(record_path.read_text())
+                self.assertEqual(saved['records']['70']['reason'], worker.LabelReason.BASELINE,
+                                 '下一次扫描把这条历史标签记成定基线跳过，不当成新请求')
+
     def test_one_failed_round_does_not_block_the_rest_and_unsent_events_redispatch(self):
         # 同一次扫描两张贴了标签、第一张这一轮失败，第二张照样派；
         # 再扫一次，没派成的那张还会派，已派成的不重派。
