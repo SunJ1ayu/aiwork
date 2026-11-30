@@ -520,6 +520,7 @@ def label_plan(state, events, label, trusted, current):
     # current(number) 读拉取时的当前状态，不看事件载荷。整表按事件号过滤，
     # 不靠接口返回顺序。
     cursor = state.get('cursor')
+    baseline = state.get('baseline')
     records = state.setdefault('records', {})
     rounds = []
     stalled = []
@@ -545,8 +546,12 @@ def label_plan(state, events, label, trusted, current):
             stalled.append(int(event['id']))
             continue
         reason = label_reason(now, label, trusted, actor)
-        if cursor is None and reason == LabelReason.DISPATCH:
+        if reason == LabelReason.DISPATCH and (
+                cursor is None or (baseline is not None and int(event['id']) <= int(baseline))):
             # 装好监听前贴的标签不追溯派，只记原因（先接监听、再贴标签）。
+            # 「历史」按事件哪次进表算、不按哪次判上算：状态全新那次扫描见到的
+            # 事件，哪怕当时读不到当前状态、留到以后哪次扫描才判上，也照旧只定
+            # 基线（读失败停在游标后不判不记，不会漂成新请求）。
             reason = LabelReason.BASELINE
         if reason == LabelReason.DISPATCH:
             rounds.append({'event_id': int(event['id']), 'number': number, 'actor': actor})
@@ -554,6 +559,10 @@ def label_plan(state, events, label, trusted, current):
         records[key] = {'reason': reason, 'actor': actor, 'number': number}
     ids = [int(event['id']) for event in events]
     newest = max(ids) if ids else 0
+    if cursor is None:
+        # 状态全新那次扫描见到的事件都算装监听前的历史标签：记下表界，读失败
+        # 留到下次扫描的那些也按历史判，不因游标先行而漂成新请求。
+        state['baseline'] = newest
     state['cursor'] = label_cursor(cursor, newest, [spec['event_id'] for spec in rounds] + stalled)
     return {'state': state, 'rounds': rounds, 'stalled': stalled}
 
