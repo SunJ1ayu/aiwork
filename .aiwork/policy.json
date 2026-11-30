@@ -109,6 +109,7 @@
     ],
     "minimum_families": 1,
     "candidates": [
+      "subcodex",
       "subdeepseek-agent",
       "subkimi",
       "subcursor",
