@@ -128,7 +128,7 @@ export PATH="$HOME/.config/aiwork/programs:/opt/aiwork/bin:/usr/local/bin:/usr/b
 
 ### 评审机 AppArmor 安装检查
 
-新装、重装或升级 AppArmor / Bubblewrap 后，在放入正式评审前由业主或 Mac 上获授权的操作员核对 Ubuntu 的 `bwrap-userns-restrict` 配置；这不是 aiwork 仓库配置。依据为 [#167 的业主批准与来源限制](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7158515090)，部署回报见 [同日记录](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7160049831)。
+新装、重装或升级 AppArmor / Bubblewrap 后，在放入正式评审前由获授权的本机操作员核对 Ubuntu 的 `bwrap-userns-restrict` 配置；这不是 aiwork 仓库配置。依据为 [#167 的业主批准与来源限制](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7158515090)，部署回报见 [同日记录](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7160049831)。
 
 1. 用 `dpkg-query`、`dpkg -L` 核对已安装 AppArmor 包及其提供的 profile；本机没有时只从 Ubuntu 官方软件源取得对应版本的官方配置。核对 profile 的附着对象是系统 Bubblewrap，按该发行版的 `apparmor_parser` 加载方法安装。配置实际位置、包版本、加载与撤回命令留在机器本地；找不到官方配置或附着对象不符就停下，不手写放宽权限的替代品。
 2. 用 `aa-status` 和内核审计核对配置已加载，整机非特权用户命名空间限制仍开启；不能关闭 AppArmor、整机限制或 Codex 命令沙箱，也不把腿提权。只看 profile 文件存在不算生效。
