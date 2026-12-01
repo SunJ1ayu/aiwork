@@ -15,7 +15,7 @@ ROOT="$(dirname "$(/usr/bin/dirname "$(/bin/realpath "$0")")")"
 SUITES=(
   "suite-audit|python3|$ROOT/tests/test_suite_audit.py"
   "task-types|python3|$ROOT/tests/test_task_types.py"
-  "review-handoff|python3|$ROOT/tests/test_review_handoff.py"
+  "review-round|python3|$ROOT/tests/test_review_round.py"
   "review-label-trigger|python3|$ROOT/tests/test_review_label_trigger.py"
   "review-auto-trigger|python3|$ROOT/tests/test_review_auto_trigger.py"
   "label-dispatch|python3|$ROOT/tests/test_label_dispatch.py"

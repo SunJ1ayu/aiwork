@@ -144,7 +144,7 @@ class ScanRounds(unittest.TestCase):
         self.settings_path = self.root / 'settings.json'
         self.settings_path.write_text(json.dumps(
             {'checkout': str(self.root), 'programs': str(self.root),
-             'repository': 'example/repo', 'event_source': 'trusted'}))
+             'repository': 'example/repo'}))
         self.rounds = []
 
     def scan(self, states, pulls_list):
@@ -189,6 +189,8 @@ class ScanRounds(unittest.TestCase):
     def test_unreadable_state_stalls_only_that_pr_and_the_rest_dispatch(self):
         self.scan({1: OSError('state unavailable'), 2: gate_state('b' * 40)}, [pr(1), pr(2)])
         self.assertEqual(self.rounds, [2], '一张读不到不带走其余各张')
+        # 模拟 PR 2 这一轮的提交点（真实链路由轮次里的派发写挡板记录）。
+        self.record(2, 'b' * 40)
         self.scan({1: gate_state('a' * 40), 2: gate_state('b' * 40)}, [pr(1), pr(2)])
         self.assertEqual(self.rounds, [2, 1], '下次再看：读到就派')
 
@@ -206,7 +208,7 @@ class AttemptChecks(unittest.TestCase):
 
     def settings(self, root):
         return {'checkout': str(root), 'programs': str(root),
-                'repository': 'example/repo', 'event_source': 'trusted'}
+                'repository': 'example/repo'}
 
     def run_attempt(self, root, control, explicit, head, returncode=0, author='builder',
                     excluded=None, state_head=None):
@@ -314,7 +316,7 @@ class RoundOutcomes(unittest.TestCase):
         self.settings_path = self.root / 'settings.json'
         self.settings_path.write_text(json.dumps(
             {'checkout': str(self.root), 'programs': str(self.root),
-             'repository': 'example/repo', 'event_source': 'trusted'}))
+             'repository': 'example/repo'}))
         self.heads = {}
         self.outcomes = {}
         self.dispatches = []

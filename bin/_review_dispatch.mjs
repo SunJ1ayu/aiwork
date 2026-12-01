@@ -20,10 +20,10 @@ async function finalizedByGate(api, repository, facts, policy) {
     facts.pr.merged_by.toLowerCase() === `${[...slugs][0]}[bot]`.toLowerCase();
 }
 
-const { repository, number, builder_family } = JSON.parse(readFileSync(0, 'utf8'));
+const { repository, number } = JSON.parse(readFileSync(0, 'utf8'));
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository) ||
-    !Number.isSafeInteger(number) || number < 1 || !/^[a-z][a-z0-9-]*$/.test(builder_family ?? '')) {
-  throw new Error('invalid repository/PR/builder family');
+    !Number.isSafeInteger(number) || number < 1) {
+  throw new Error('invalid repository/PR');
 }
 if (!process.env.GH_TOKEN) throw new Error('missing read token');
 const api = githubClient().reader(process.env.GH_TOKEN);
@@ -45,7 +45,6 @@ const result = decide(finalized
 process.stdout.write(JSON.stringify({
   head: facts.pr.head_sha, policy_sha: source.sha, ...result.review_state,
   finalized,
-  // 执行方只影响是否派腿，不能改写关卡对作者和评审的判断。
-  excluded: [...new Set([...result.review_state.excluded, builder_family])],
+  // 排除清单只用关卡从推送记录认定的作者家族，不收执行方自报（#245 第 2 条）。
   gate: { title: result.title, conclusion: result.conclusion, summary: result.summary },
 }));

@@ -90,7 +90,7 @@ def data_path(name: str = '') -> Path:
 DATA_ENTRIES = (
     {
         'name': 'review-handoffs',
-        'purpose': '评审交接的容量锁、按仓库和 PR 分开的去重及恢复记录，不按天数删除。',
+        'purpose': '派评审轮次共用的容量锁、按仓库和 PR 分开、按 head 去重的派发及恢复记录，不按天数删除。',
         'kind': '运行目录',
         'keep_days': None,
     },

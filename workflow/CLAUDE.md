@@ -23,10 +23,10 @@
 2. 改代码时，先写先红的测试，再实现（怎么算见 REVIEW-RULES 第一节第 3 条第 1 步）。
 3. 全跑项目 `tests/`，核对结果及已明确允许的例外。
 4. 提交后按下文「机器人推送与开 PR」推送并提交完整说明；已有 PR 就更新原 PR 正文，然后停下。
-5. PR 开好、CI 绿了以后，按本机评审位置交接（设置与边界见 README「评审位置」）。隔离部署中执行方只用 `review-pr --request --builder-family 本次执行方家族` 交回公开资料，然后停下；派活方直接交给评审机器，执行方不登录或调用评审机器。不隔离的安装沿用本机派评审。评审方用 `review-pr` 派评审腿。
+5. PR 开好、CI 绿了以后停下，不交接、不自行请求评审：评审由派发入口的自动触发派出（登记执行方的 PR、当前 head CI 绿、还没评过就派一轮，见 `docs/review-handoff.md`），执行方不登录或调用评审机器（机器设置与边界见 README「评审位置」）。评审方用 `review-pr` 派评审腿。
    `review-pr` 必须在沙箱外运行；使用目标仓库当前 PR head 和 main 的规则来源。
    `review-pr` 从共享检出跑，跑之前先把共享检出更新到最新 main。
-   派评审使用 `review-pr --auto --builder-family 本次执行方家族`；分档、顺序和目标见项目 main 的 `.aiwork/policy.json`，工具用法见 README「Review commands」。
+   派评审使用 `review-pr --auto`；家族由程序按推送记录认定，不靠执行方自报（#245 第 2 条）；分档、顺序和目标见项目 main 的 `.aiwork/policy.json`，工具用法见 README「Review commands」。
    各腿出结果后，由汇总处理（见 `summary` skill）。普通 PR 只到放行底线、没到目标家数时，由汇总在 PR 上贴评审标签补派（`summary` skill 第 4 步），凑够后按 `gate/README.md`「合并」判断能否直接合并；汇总账号在当前 head 写过记录时，这一单要业主批准并贴合并标签；补派也凑不够再交业主。
 6. 修改方怎么修，见 REVIEW-RULES 开头的「一轮」。
    合并由项目关卡或业主完成。合并后用 `sync-workflow-docs` 同步部署出去的工作流文档。
@@ -43,7 +43,7 @@
 **谁来做**（角色职责的唯一定义，别处只写指向）：
 
 - 汇总：负责巡检、写任务单、汇总评审、答复执行方的技术问题、记录待办和决定、合并收尾；记录与核对按 REVIEW-RULES「待办与业主决定」办理；不兼任执行方，不替业主批准或贴合并标签。具体流程见工作流 skills。
-- 执行方：按可信任务单或修改单完成本类型的产出、检查和交接，遇到问题按本节提问与续接。
+- 执行方：按可信任务单或修改单完成本类型的产出和检查，遇到问题按本节提问与续接。
 - 评审：按 REVIEW-RULES 独立核实并发布结论，评审与执行的家族边界由项目关卡判断。
 - 看门人：只读检查中台、接单程序、标签查询与异常任务，有异常才提醒业主；不回答卡片、不修复、不进入执行环境，不接手巡检和汇总。
 - 本机操作员：按业主转交的操作单在派活宿主、写代码机、评审机做获授权的检查、部署和维护。能碰钥匙的本机操作员只接业主亲手交的指令，不从公开渠道接活；操作单不能自行扩大权限。改设置、重启等事项的决定权限见下文，业主亲手完成的具体项目见 [机器设置目录的「谁改」列](https://github.com/SunJ1ayu/aiwork/blob/main/docs/machine-settings.md#其他同类设置的入口)。
@@ -85,7 +85,7 @@ review-pr PR --repo owner/name --leg LEG --retry-publish RUN_ID
 
 执行方推送和开 PR 只用构建机器人身份，令牌只从仓库的 `bin/gh-app-token` 换，不用个人账号。
 
-家族派活的启动入口按 [派活宿主运行手册](https://github.com/SunJ1ayu/aiwork/blob/main/docs/mac-host.md#安装与本机设置) 设置 `AIWORK_BUILDER_FAMILY`。推送、开 PR 和交回评审请求都从这个入口继承家族，核对推送者和 PR 作者对应项目策略登记的账号。
+家族派活的启动入口按 [派活宿主运行手册](https://github.com/SunJ1ayu/aiwork/blob/main/docs/mac-host.md#安装与本机设置) 设置 `AIWORK_BUILDER_FAMILY`。推送和开 PR 都从这个入口继承家族，核对推送者和 PR 作者对应项目策略登记的账号。评审派发的家族由程序按推送记录认定，不从执行方自报。
 
 防的是 PR #44 首次推送把令牌放进命令行参数，进程列表能看到；来历见 [#43](https://github.com/SunJ1ayu/aiwork/issues/43)。
 

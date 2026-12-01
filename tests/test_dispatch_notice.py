@@ -192,8 +192,8 @@ class Notice(unittest.TestCase):
                  'expected_recovery': '未知'}
         seen = {}
 
-        def driver(read_state, identify, run, builder_family, record=None, **kwargs):
-            seen['state'] = read_state('xiaomi')
+        def driver(read_state, identify, run, record=None, **kwargs):
+            seen['state'] = read_state()
             return {'head': 'a'*40, 'attempts': [], 'finalized': True, 'target_met': True,
                     'reviewed_families': [], 'minimum_met': True}
 
@@ -206,16 +206,16 @@ class Notice(unittest.TestCase):
                              return_value=Path(directory)), \
                 patch.object(publisher._family_availability, 'active', return_value=[entry]), \
                 patch.object(publisher, 'dispatch', side_effect=driver):
-            self.assertEqual(publisher.auto_dispatch('fixture/project', 12, 'xiaomi'), 0)
+            self.assertEqual(publisher.auto_dispatch('fixture/project', 12), 0)
         self.assertEqual(seen['state']['unavailable'], [entry])
 
     def test_unreadable_availability_ledger_stops_the_round_with_a_fixed_reason(self):
         from _review_dispatch import DispatchStopped, StopReason
         seen = {}
 
-        def driver(read_state, identify, run, builder_family, record=None, **kwargs):
+        def driver(read_state, identify, run, record=None, **kwargs):
             with self.assertRaises(DispatchStopped) as caught:
-                read_state('xiaomi')
+                read_state()
             seen['reason'] = caught.exception.reason
             return {'head': 'a'*40, 'attempts': [], 'finalized': True, 'target_met': True,
                     'reviewed_families': [], 'minimum_met': True}
@@ -230,7 +230,7 @@ class Notice(unittest.TestCase):
                 patch.object(publisher._family_availability, 'active',
                              side_effect=ValueError('corrupt ledger detail')), \
                 patch.object(publisher, 'dispatch', side_effect=driver):
-            publisher.auto_dispatch('fixture/project', 12, 'xiaomi')
+            publisher.auto_dispatch('fixture/project', 12)
         self.assertEqual(seen['reason'], StopReason.LEDGER_UNAVAILABLE.value)
         self.assertEqual(StopReason.LEDGER_UNAVAILABLE.value, 'ledger_unavailable')
         self.assertNotIn('corrupt', StopReason.LEDGER_UNAVAILABLE.description)
@@ -260,7 +260,7 @@ class Notice(unittest.TestCase):
             with self.subTest(field=field):
                 state = view(order=['subkimi'])
                 reads = 0
-                def read(_):
+                def read():
                     nonlocal reads
                     reads += 1
                     if reads > 1:
@@ -269,7 +269,7 @@ class Notice(unittest.TestCase):
                         state[field] += 'x'
                     return state.copy()
                 with self.assertRaises(DispatchStopped) as caught:
-                    dispatch(read, lambda _: ('moonshot', None), lambda *a: {}, 'openai')
+                    dispatch(read, lambda _: ('moonshot', None), lambda *a: {})
                 public = publisher.public_dispatch_report({'stopped': caught.exception.reason})
                 self.assertEqual(public['stopped'], expected.value)
                 self.assertEqual(public['stop_reason'], expected.description)
@@ -437,7 +437,7 @@ class CommentNetworkTests(unittest.TestCase):
                     patch.object(publisher, 'dispatch', side_effect=driver), \
                     redirect_stderr(io.StringIO()):
                 with self.assertRaisesRegex(publisher.ReviewError, 'state unavailable'):
-                    publisher.auto_dispatch('fixture/project', 12, 'openai')
+                    publisher.auto_dispatch('fixture/project', 12)
             self.assertEqual(len(self.comments), 2)
             self.assertTrue(self.comments[0]['body'].startswith('评审派发记录'))
             self.assertTrue(self.comments[1]['body'].startswith('评审派发状态通知'))

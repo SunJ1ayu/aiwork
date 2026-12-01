@@ -41,10 +41,10 @@ def unavailable_entries(entries):
     return result
 
 
-def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=None):
+def dispatch(read_state, identify, run, *, shuffle=None, record=None):
     def read():
         try:
-            return read_state(builder_family)
+            return read_state()
         except DispatchStopped:
             raise
         except (ValueError, OSError) as exc:
@@ -56,7 +56,9 @@ def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=
     if not plan['order']:
         raise ValueError('project default-branch policy has no review_dispatch candidates')
     attempts, candidates = [], []
-    families = set(state['excluded']) | {builder_family} | set(state['reviewed_families'])
+    # 不派谁只用关卡的排除清单和已审家族（#245 第 2 条：家族由程序从推送
+    # 记录认定，执行方自报多余且可能报错，没有去处）。
+    families = set(state['excluded']) | set(state['reviewed_families'])
     unavailable = unavailable_entries(state.get('unavailable'))
     skipped = {}
     for leg in plan['order']:

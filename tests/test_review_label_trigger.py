@@ -177,17 +177,17 @@ class LabelPlan(unittest.TestCase):
 class ExplicitRounds(unittest.TestCase):
     def settings(self, root):
         return {'checkout': str(root), 'programs': str(root),
-                'repository': 'example/repo', 'event_source': 'trusted'}
+                'repository': 'example/repo'}
 
-    def run_attempt(self, root, control, requests, explicit, head, returncode=0):
+    def run_attempt(self, root, control, explicit, head, returncode=0):
         directory = root / 'attempt'
         directory.mkdir(exist_ok=True)
         calls = []
         api = policy_api({'pr_state': lambda token, number, repository: (
                               {'head': {'sha': head}, 'user': {'login': 'builder'}}),
-                          'read_dispatch_state': lambda repository, number, family: (
+                          'read_dispatch_state': lambda repository, number: (
                               {'head': head, 'policy_sha': 'b' * 40,
-                               'gate': {'summary': '✅ G1 CI 绿'}, 'excluded': ['openai']}),
+                               'gate': {'summary': '✅ G1 CI(ci.yml)在当前 head 上通过\n✅ G4 作者:builder(openai)'}, 'excluded': ['openai']}),
                           'redact': lambda text: text})
         with patch.dict(os.environ), \
              patch.object(worker, 'prepare_checkout', return_value=root), \
@@ -196,7 +196,7 @@ class ExplicitRounds(unittest.TestCase):
              patch.object(worker.subprocess, 'run',
                           side_effect=lambda *args, **kwargs: calls.append(args)
                           or subprocess.CompletedProcess(args[0], returncode, '{}', '')):
-            worker.dispatch_attempt(self.settings(root), requests, 1, directory, control,
+            worker.dispatch_attempt(self.settings(root), 1, directory, control,
                                     explicit=explicit)
         return calls
 
@@ -210,26 +210,26 @@ class ExplicitRounds(unittest.TestCase):
             worker.write_record(control / (head + '.json'),
                                 {'pr': 1, 'head': head, 'state': 'finished',
                                  'entry_exit': 0, 'attempt': 'previous'})
-            calls = self.run_attempt(root, control, None, True, head)
+            calls = self.run_attempt(root, control, True, head)
             self.assertEqual(len(calls), 1, '明确要求补派时，同一 head 已成功也要再派')
 
-    def test_handoff_still_dispatches_and_auto_rounds_only_run_once(self):
+    def test_auto_rounds_only_run_once(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             control = root / 'control'
             control.mkdir()
             head = 'a' * 40
-            calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
-            self.assertEqual(len(calls), 1, '执行方交接照常能派')
+            calls = self.run_attempt(root, control, False, head)
+            self.assertEqual(len(calls), 1, '自动触发照常能派')
             worker.write_record(control / (head + '.json'),
                                 {'pr': 1, 'head': head, 'state': 'finished',
                                  'entry_exit': 0, 'attempt': 'previous'})
-            calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
+            calls = self.run_attempt(root, control, False, head)
             self.assertEqual(calls, [], '自动派仍只派一轮')
 
     def test_failed_explicit_redispatch_keeps_the_success_shield(self):
-        # 明确补派一开始把同一 head 的成功记录改写掉；失败后同一 head 再来
-        # 执行方交接不能当没交接过再派一整轮，成功标记随记录带上。
+        # 明确补派一开始把同一 head 的成功记录改写掉；失败后同一 head 的
+        # 自动触发不能当没派过再派一整轮，成功标记随记录带上。
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             control = root / 'control'
@@ -238,24 +238,26 @@ class ExplicitRounds(unittest.TestCase):
             worker.write_record(control / (head + '.json'),
                                 {'pr': 1, 'head': head, 'state': 'finished',
                                  'entry_exit': 0, 'attempt': 'previous'})
-            calls = self.run_attempt(root, control, None, True, head, returncode=3)
+            calls = self.run_attempt(root, control, True, head, returncode=3)
             self.assertEqual(len(calls), 1, '明确补派照派')
             record = json.loads((control / (head + '.json')).read_text())
             self.assertEqual(record.get('completed_entry_exit'), 0,
                              '改写失败记录时把此前的成功标记带上')
-            calls = self.run_attempt(root, control, {head: {'openai'}}, False, head)
+            calls = self.run_attempt(root, control, False, head)
             self.assertEqual(calls, [], '失败的明确补派不撤销成功记录的自动挡板')
             # 中途死掉只剩 started 记录时，成功标记照样挡住自动派。
             worker.write_record(control / (head + '.json'),
                                 {'pr': 1, 'head': head, 'state': 'started',
                                  'completed_entry_exit': 0, 'attempt': 'later'})
-            self.assertTrue(worker.completed_requests(control, {head: {'openai'}}, 1),
-                            'started 记录带着成功标记也算交接过')
+            self.assertTrue(
+                worker.auto_shield(worker.read_record(control / (head + '.json')), head, 1),
+                'started 记录带着成功标记也挡自动派')
             worker.write_record(control / (head + '.json'),
                                 {'pr': 1, 'head': head, 'state': 'finished',
                                  'entry_exit': 3, 'attempt': 'later'})
-            self.assertFalse(worker.completed_requests(control, {head: {'openai'}}, 1),
-                             '没有成功标记的失败记录不算交接完成')
+            self.assertFalse(
+                worker.auto_shield(worker.read_record(control / (head + '.json')), head, 1),
+                '没有成功标记的失败记录不挡自动派')
 
 
 class ScanRecords(unittest.TestCase):
@@ -266,7 +268,7 @@ class ScanRecords(unittest.TestCase):
             settings_path = root / 'settings.json'
             settings_path.write_text(json.dumps(
                 {'checkout': str(root), 'programs': str(root),
-                 'repository': 'example/repo', 'event_source': 'trusted'}))
+                 'repository': 'example/repo'}))
             events = [labeled(52), labeled(51, actor='outsider')]
             api = policy_api({'github_items': lambda token, endpoint: iter(events)},
                              current={7: issue()})
@@ -304,7 +306,7 @@ class ScanRecords(unittest.TestCase):
             settings_path = root / 'settings.json'
             settings_path.write_text(json.dumps(
                 {'checkout': str(root), 'programs': str(root),
-                 'repository': 'example/repo', 'event_source': 'trusted'}))
+                 'repository': 'example/repo'}))
             events = [labeled(70)]
             current = {}
             api = policy_api({'github_items': lambda token, endpoint: iter(events)},
@@ -330,7 +332,7 @@ class ScanRecords(unittest.TestCase):
             settings_path = root / 'settings.json'
             settings_path.write_text(json.dumps(
                 {'checkout': str(root), 'programs': str(root),
-                 'repository': 'example/repo', 'event_source': 'trusted'}))
+                 'repository': 'example/repo'}))
             events = [labeled(55)]
             api = policy_api({'github_items': lambda token, endpoint: iter(events)},
                              current={7: issue(), 8: issue(8)})
@@ -384,7 +386,7 @@ class PlatformFacts(unittest.TestCase):
         self.settings_path = self.root / 'settings.json'
         self.settings_path.write_text(json.dumps(
             {'checkout': str(self.root), 'programs': str(self.root),
-             'repository': 'example/repo', 'event_source': 'trusted'}))
+             'repository': 'example/repo'}))
         self.events = []
         self.current = {}
         self.rounds = []
@@ -493,7 +495,7 @@ class RoundOutcomes(unittest.TestCase):
         self.settings_path = self.root / 'settings.json'
         self.settings_path.write_text(json.dumps(
             {'checkout': str(self.root), 'programs': str(self.root),
-             'repository': 'example/repo', 'event_source': 'trusted'}))
+             'repository': 'example/repo'}))
         self.events = []
         self.current = {}
         self.dispatches = []
@@ -502,9 +504,9 @@ class RoundOutcomes(unittest.TestCase):
     def inner_api(self):
         return policy_api({'pr_state': lambda token, number, repository: (
                                {'head': {'sha': 'a' * 40}, 'user': {'login': 'builder'}}),
-                           'read_dispatch_state': lambda repository, number, family: (
+                           'read_dispatch_state': lambda repository, number: (
                                {'head': 'a' * 40, 'policy_sha': 'b' * 40,
-                                'gate': {'summary': '✅ G1 CI 绿'}, 'excluded': ['openai']}),
+                                'gate': {'summary': '✅ G1 CI(ci.yml)在当前 head 上通过\n✅ G4 作者:builder(openai)'}, 'excluded': ['openai']}),
                            'redact': lambda text: text})
 
     def fake_run_dispatch(self, argv, env, timeout, locks):
@@ -515,7 +517,8 @@ class RoundOutcomes(unittest.TestCase):
         outcome = self.outcomes.pop(0)
         self.dispatches.append((number, outcome))
         settings = worker.load_settings(self.settings_path)
-        _, control = worker.handoff_control(settings['repository'], number)
+        _, control = worker.control_directory(settings['repository'], number)
+        control.mkdir(mode=0o700, parents=True, exist_ok=True)
         with patch.dict(os.environ), \
              patch.object(worker, 'prepare_checkout', return_value=self.root), \
              patch.object(worker.runpy, 'run_path', return_value=self.inner_api()), \
@@ -523,7 +526,7 @@ class RoundOutcomes(unittest.TestCase):
              patch.object(worker.subprocess, 'run',
                           side_effect=lambda *args, **kwargs: subprocess.CompletedProcess(
                               args[0], outcome, '{}', '')):
-            worker.dispatch_attempt(settings, None, number, directory, control, explicit=True)
+            worker.dispatch_attempt(settings, number, directory, control, explicit=True)
         return subprocess.CompletedProcess(argv, 0, '', '')
 
     def scan(self):

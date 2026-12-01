@@ -83,45 +83,20 @@ def snapshot_git(commands):
     return fake_git
 
 
-class ReviewHandoffTests(unittest.TestCase):
+class DispatchEntryTests(unittest.TestCase):
     def setUp(self):
         sleeper = patch("time.sleep")
         sleeper.start()
         self.addCleanup(sleeper.stop)
 
-    def test_request_binds_repository_head_and_builder_without_review_key(self):
-        module = load_script()
-        pr = {'state': 'open', 'head': {'sha': 'a' * 40, 'ref': 'feature'},
-              'base': {'sha': 'b' * 40, 'ref': 'main',
-                       'repo': {'full_name': 'fixture/project'}}}
-        with patch.object(module._leg_session, 'run', return_value='fixture-token') as run, \
-                patch.object(module, 'github', return_value=pr), \
-                patch.object(module, 'review_token', side_effect=AssertionError('review key used')):
-            request = module.review_request('fixture/project', 12, 'openai')
-        self.assertEqual(run.call_args.args[0][1], 'build')
-        self.assertEqual(request['head'], 'a' * 40)
-        self.assertEqual(request['repository'], 'fixture/project')
-        self.assertEqual(request['builder_family'], 'openai')
-        self.assertIn('--expected-head', request['argv'])
-        self.assertNotIn('fixture-token', json.dumps(request))
-
-    def test_request_rejects_family_mismatch_before_reading_github(self):
-        module = load_script()
-        args = ['review-pr', '12', '--repo', 'fixture/project', '--request', '--builder-family', 'openai']
-        with patch.dict(os.environ, {'AIWORK_BUILDER_FAMILY': 'xiaomi'}), \
-                patch('sys.argv', args), \
-                patch.object(module, 'review_request') as request:
-            self.assertNotEqual(module.main(), 0)
-        request.assert_not_called()
-
-    def test_auto_handoff_rejects_changed_head_before_dispatch(self):
+    def test_auto_dispatch_rejects_changed_head_before_dispatch(self):
         module = load_script()
         with tempfile.TemporaryDirectory() as folder, \
                 patch.object(module, 'data_path', return_value=Path(folder)), \
                 patch.object(module, 'read_dispatch_state', return_value={'head': 'b' * 40}), \
                 patch('sys.argv', ['review-pr', '12']):
             with self.assertRaisesRegex(ValueError, "head_changed"):
-                module.auto_dispatch('fixture/project', 12, 'openai', expected_head='a' * 40)
+                module.auto_dispatch('fixture/project', 12, expected_head='a' * 40)
 
     def test_request_and_builder_family_flags_are_gone(self):
         # 执行方交接（--request）和自报家族（--builder-family）删掉：命令行不再
@@ -133,8 +108,6 @@ class ReviewHandoffTests(unittest.TestCase):
                       '--builder-family', 'openai']):
             with self.subTest(args=args):
                 with patch('sys.argv', args), patch.dict(os.environ), \
-                        patch.object(module, 'review_request',
-                                     return_value={'argv': []}) as request, \
                         patch.object(module, 'auto_dispatch', return_value=0) as auto, \
                         patch.object(module, 'check_app_role', return_value='review'), \
                         patch.object(module, '_leg_session'), \
@@ -148,7 +121,6 @@ class ReviewHandoffTests(unittest.TestCase):
                     except SystemExit as stopped:
                         code = stopped.code
                 self.assertNotEqual(code, 0, '这两个参数不再被接受')
-                request.assert_not_called()
                 auto.assert_not_called()
 
 
