@@ -83,6 +83,32 @@ class Admission(unittest.TestCase):
                  'expected_recovery': '未知'}
         self.assertIsNotNone(self.plan([row], unavailable=[entry])['candidate'])
 
+    def test_conflict_protection_survives_a_family_being_unavailable(self):
+        # 一张 issue 同时挂着两个派活标签：不管哪一个家族暂不可用，
+        # 冲突保护照旧生效——都不派、照旧报冲突，不放另一个过去。
+        def mark(family):
+            return {'family': family, 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                    'expected_recovery': '未知'}
+        for base in (TASK, FIX):
+            for peer, down in ((base, 'deepseek'),
+                               (base + ':openai', 'deepseek'),
+                               (base + ':xiaomi', 'deepseek'),
+                               (base + ':xiaomi', 'xiaomi')):
+                family = base + ':deepseek'
+                row = item(1, [event(1, label=family), event(2, label=peer)],
+                           (family, peer))
+                row['project']['builder_rules'] = {'deepseek': 'deepseek-builder',
+                                                   'openai': 'codex-builder',
+                                                   'xiaomi': 'mimo-builder'}
+                with self.subTest(base=base, peer=peer, down=down):
+                    result = self.plan([row], unavailable=[mark(down)])
+                    self.assertIsNone(result['candidate'])
+                    conflicts = [x for x in result['decisions']
+                                 if x['reason'] == d.Reason.CONFLICT]
+                    self.assertEqual({x['event_id'] for x in conflicts}, {1, 2})
+                    self.assertFalse(any(x['reason'] == d.Reason.FAMILY_UNAVAILABLE
+                                         for x in result['decisions']))
+
     def test_unavailable_ledger_fail_closed_and_family_skip(self):
         task = 'aiwork:task:deepseek'
         row = item(1, [event(1, label=task)], (task,))

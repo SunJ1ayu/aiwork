@@ -47,11 +47,9 @@ class FixedFields(unittest.TestCase):
         self.assertIsNone(fa.public_entry(entry(expected_recovery='unknown')))
         self.assertIsNone(fa.public_entry(entry(state='不可用')))
         self.assertIsNone(fa.public_entry({k: v for k, v in entry().items() if k != 'since'}))
-        self.assertIsNone(fa.public_entry({'family': 'moonshot', 'state': '暂不可用',
-                                           'since': fa.iso(T0), 'expected_recovery': fa.iso(T0),
-                                           'failure_kind': 'quota'} and
-                                          {'family': 'moonshot', 'state': '暂不可用',
-                                           'since': fa.iso(T0), 'expected_recovery': '2026-13-99T00:00:00Z'}))
+        # 多余字段只是不跟着走，整条不算坏登记；坏日期才是坏登记。
+        self.assertEqual(fa.public_entry(entry(failure_kind='quota')), entry())
+        self.assertIsNone(fa.public_entry(entry(expected_recovery='2026-13-99T00:00:00Z')))
 
     def test_mark_stores_fixed_fields_plus_internal_clock_only(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -146,6 +144,18 @@ class RecoveryParsing(unittest.TestCase):
         for text in ('', 'quota exceeded', 'balance low', 'resets later', '429'):
             with self.subTest(text=text):
                 self.assertIsNone(fa.parse_recovery(text, T0))
+
+    def test_huge_recovery_durations_read_as_unknown_without_raising(self):
+        # 恢复时长大到换算溢出：读不出就是「未知」，不让异常往外冒穿到收尾。
+        for text in ('429; try again in 99999999999 days',
+                     'resets in 9999999999999999999999 weeks',
+                     '99999999999 天后恢复'):
+            with self.subTest(text=text):
+                self.assertIsNone(fa.parse_recovery(text, T0))
+        with tempfile.TemporaryDirectory() as tmp:
+            got = fa.learn(Path(tmp), {'family': 'moonshot', 'failure_kind': 'quota'},
+                           diagnostic='429; try again in 99999999999 days', now=T0)
+            self.assertEqual(got['expected_recovery'], '未知')
 
 class Lifecycle(unittest.TestCase):
     def test_entry_is_active_until_expected_recovery_then_lapses(self):
@@ -359,6 +369,33 @@ class Storage(unittest.TestCase):
             message = str(caught.exception)
             self.assertIn('moonshot.json', message)
             self.assertNotIn(str(directory), message)
+
+    def test_missing_ledger_directory_is_an_empty_ledger(self):
+        # 首次运行目录还不存在是「没有登记」，照常放行，不停轮。
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(fa.active(Path(tmp) / 'absent', now=T0), [])
+
+    def test_ledger_path_occupied_by_a_file_fails_closed(self):
+        # 路径被占、不是目录都算登记读不到：往外抛让整轮停下，不当「没有登记」放行。
+        with tempfile.TemporaryDirectory() as tmp:
+            occupied = Path(tmp) / 'ledger'
+            occupied.write_text('x', encoding='utf-8')
+            with self.assertRaises(OSError):
+                fa.active(occupied, now=T0)
+
+    @unittest.skipIf(hasattr(os, 'geteuid') and os.geteuid() == 0,
+                     'root 不受目录权限约束，测不到读不动')
+    def test_unreadable_ledger_directory_fails_closed(self):
+        # 没读权限也算读不到：往外抛，不放行（文档写的「登记读不到时这一轮停止」）。
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'ledger'
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='未知')
+            os.chmod(directory, 0o000)
+            try:
+                with self.assertRaises(OSError):
+                    fa.active(directory, now=T0)
+            finally:
+                os.chmod(directory, 0o700)
 
 
 class CommandLine(unittest.TestCase):
