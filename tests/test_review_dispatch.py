@@ -168,6 +168,66 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
         self.assertEqual(report['unavailable'], [entry])
 
+    def test_dispatched_family_marked_unavailable_is_not_a_skipped_family(self):
+        # 额度失败的那条腿已经派出去了：unavailable 是收尾快照，
+        # 「本轮因暂不可用跳过没派」不能把它算进去；派没派只看 attempts。
+        entry = {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            state['unavailable'] = [entry]
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+        self.assertEqual(report['skipped_unavailable'], [])
+
+    def test_draw_skip_is_recorded_even_when_the_entry_lapses_before_the_report(self):
+        # 开跑前就跳过的事实不随登记到点失效而消失：否则汇总看不到本轮跳过谁。
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        state['unavailable'] = [entry]
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            state['unavailable'] = []  # 登记到点失效：收尾快照里已经没有这家
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['draw'], ['a'])
+        self.assertEqual(report['skipped_unavailable'], [entry])
+        self.assertEqual(report['unavailable'], [])
+
+    def test_reserve_skip_after_mid_round_availability_is_recorded(self):
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            state['unavailable'] = [entry]
+            return {'ok': False, 'reason': 'reported failure'}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['reserve'], ['b'])
+        self.assertEqual(report['skipped_unavailable'], [entry])
+        self.assertEqual(report['unavailable'], [entry])
+
     def test_public_record_failure_stops_before_starting_any_model(self):
         from unittest.mock import Mock
         run = Mock()

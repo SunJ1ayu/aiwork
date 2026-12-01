@@ -108,6 +108,25 @@ class SessionDiscovery(unittest.TestCase):
             task_cost.find_session(Path('/nowhere'),
                                    explicit=Path('/nowhere/absent.jsonl'))
 
+    def test_missing_explicit_file_names_the_file_not_the_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(FileNotFoundError) as caught:
+                task_cost.find_session(root, explicit=root / 'nested' / 'absent.jsonl')
+            message = str(caught.exception)
+            self.assertIn('absent.jsonl', message)
+            self.assertNotIn(str(root), message)
+
+    def test_empty_projects_root_says_nothing_about_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'projects'
+            root.mkdir()
+            with self.assertRaises(FileNotFoundError) as caught:
+                task_cost.find_session(root)
+            message = str(caught.exception)
+            self.assertNotIn(str(root), message)
+            self.assertNotIn(str(tmp), message)
+
 
 class Report(unittest.TestCase):
     def report(self, **kwargs):
@@ -161,6 +180,31 @@ class Report(unittest.TestCase):
         self.assertIn('21,758', text)
         self.assertIn('无法比较', text)
 
+    def test_missing_or_non_numeric_cost_shows_unknown_instead_of_crashing(self):
+        # 价目未知时 costUSD 可能缺失或不是数字：报告照实说「未知」，不能崩在格式化上。
+        lines = [
+            json.dumps({'type': 'cost-state', 'hasUnknownModelCost': True,
+                        'totalCostUSD': None,
+                        'modelUsage': {'demo-model': {'inputTokens': 10, 'outputTokens': 2,
+                                                      'cacheReadInputTokens': 0,
+                                                      'cacheCreationInputTokens': 0}}}),
+            json.dumps({'type': 'cost-state', 'hasUnknownModelCost': True,
+                        'totalCostUSD': 'N/A',
+                        'modelUsage': {'demo-model': {'inputTokens': 10, 'outputTokens': 2,
+                                                      'cacheReadInputTokens': 0,
+                                                      'cacheCreationInputTokens': 0,
+                                                      'costUSD': 'N/A'}}}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'unknown-cost.jsonl'
+            path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+            data = task_cost.read_session(path)
+            text = task_cost.format_report(data, limit=1.0)
+        self.assertIn('模型 demo-model：价目未知', text)
+        self.assertIn('记账事件未给出合计数字', text)
+        self.assertIn('无法比较', text)
+        self.assertIn('10', text)
+
 
 class CommandLine(unittest.TestCase):
     def run_cli(self, *argv, env):
@@ -194,6 +238,20 @@ class CommandLine(unittest.TestCase):
         ran = self.run_cli('--session', '/nonexistent-home-for-tests/absent.jsonl', env=env)
         self.assertNotEqual(ran.returncode, 0)
         self.assertEqual(ran.stdout, '')
+
+    def test_error_output_never_names_directory_paths(self):
+        env = dict(os.environ, HOME='/nonexistent-home-for-tests')
+        env.pop('CLAUDE_CODE_SESSION_ID', None)
+        explicit = self.run_cli('--session', '/nonexistent-home-for-tests/deep/absent.jsonl', env=env)
+        self.assertNotEqual(explicit.returncode, 0)
+        self.assertEqual(explicit.stdout, '')
+        self.assertIn('absent.jsonl', explicit.stderr)
+        self.assertNotIn('nonexistent-home-for-tests', explicit.stderr)
+        missing = self.run_cli(env=env)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, '')
+        self.assertNotIn('nonexistent-home-for-tests', missing.stderr)
+        self.assertNotIn('claude/projects', missing.stderr)
 
 
 if __name__ == '__main__':

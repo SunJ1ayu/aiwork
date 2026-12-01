@@ -12,6 +12,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / 'bin'
@@ -70,13 +71,57 @@ class FixedFields(unittest.TestCase):
 
 
 class RecoveryParsing(unittest.TestCase):
-    def test_absolute_dates(self):
+    def test_absolute_dates_stated_as_recovery(self):
         self.assertEqual(fa.parse_recovery('limit reached, back on 2026-12-08', T0),
                          '2026-12-08T00:00:00Z')
         self.assertEqual(fa.parse_recovery('resume at 2026-12-08T06:30:00', T0),
                          '2026-12-08T06:30:00Z')
-        self.assertEqual(fa.parse_recovery('2026/12/08 06:30', T0),
-                         '2026-12-08T06:30:00Z')
+
+    def test_log_timestamps_and_bare_dates_are_not_recovery_times(self):
+        # 汇总核实记录的几种输入：日志时间戳、链接里的日期、裸日期都不表示恢复。
+        self.assertEqual(fa.parse_recovery(
+            '[2026-11-26T12:00:00Z] 429 usage limit reached; resets in 4 days', T0),
+            fa.iso(T0 + timedelta(days=4)))
+        self.assertEqual(fa.parse_recovery(
+            '2026-11-26T11:59:59.123456Z ERROR …usage limit. try again in 4 days', T0),
+            fa.iso(T0 + timedelta(days=4)))
+        self.assertEqual(fa.parse_recovery(
+            '2026-11-26T11:59:59Z 429; resets in 4 days', T0),
+            fa.iso(T0 + timedelta(days=4)))
+        self.assertEqual(fa.parse_recovery(
+            '429; resets in 4 days. time: 2026-12-01T03:00:00Z',
+            datetime(2026, 12, 1, 4, 0, 0, tzinfo=timezone.utc)),
+            '2026-12-05T04:00:00Z')
+        self.assertIsNone(fa.parse_recovery(
+            '2026-12-01T03:00:00Z request failed with 429 rate_limit',
+            datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)))
+        self.assertIsNone(fa.parse_recovery(
+            'rate limit hit; see https://example/2026-12-15 maintenance', T0))
+        self.assertIsNone(fa.parse_recovery('2026/12/08 06:30', T0))
+        self.assertEqual(fa.parse_recovery('resets in 4 days or 2026-12-08', T0),
+                         fa.iso(T0 + timedelta(days=4)))
+
+    def test_unrelated_in_phrases_do_not_suppress_a_family(self):
+        # expire in …、Minimum … in … 都不是恢复说法：读不出就是「未知」。
+        self.assertIsNone(fa.parse_recovery(
+            'Warning: this token will expire in 4 days; 429 rate limit exceeded', T0))
+        self.assertIsNone(fa.parse_recovery(
+            'Minimum 30 seconds between requests; quota exceeded', T0))
+
+    def test_past_direction_is_not_a_recovery_time(self):
+        self.assertIsNone(fa.parse_recovery('额度 4 天前已用完', T0))
+        self.assertIsNone(fa.parse_recovery('约 4 天前', T0))
+
+    def test_timezone_offsets_are_converted_to_utc(self):
+        self.assertEqual(fa.parse_recovery('resets at 2026-11-27T08:00:00+09:00', T0),
+                         '2026-11-26T23:00:00Z')
+        self.assertEqual(fa.parse_recovery('resume at 2026-12-08T06:30:00-05:00', T0),
+                         '2026-12-08T11:30:00Z')
+
+    def test_nearest_future_recovery_wins_and_past_only_means_unknown(self):
+        self.assertEqual(fa.parse_recovery('resets in 4 days; try again in 2 days', T0),
+                         fa.iso(T0 + timedelta(days=2)))
+        self.assertIsNone(fa.parse_recovery('back on 2026-11-20', T0))
 
     def test_relative_english_needs_a_reset_cue(self):
         self.assertEqual(fa.parse_recovery('usage limit reached; resets in 4 days', T0),
@@ -101,11 +146,6 @@ class RecoveryParsing(unittest.TestCase):
         for text in ('', 'quota exceeded', 'balance low', 'resets later', '429'):
             with self.subTest(text=text):
                 self.assertIsNone(fa.parse_recovery(text, T0))
-
-    def test_absolute_wins_over_relative(self):
-        self.assertEqual(fa.parse_recovery('resets in 4 days or 2026-12-08', T0),
-                         '2026-12-08T00:00:00Z')
-
 
 class Lifecycle(unittest.TestCase):
     def test_entry_is_active_until_expected_recovery_then_lapses(self):
@@ -142,9 +182,21 @@ class Lifecycle(unittest.TestCase):
             fa.mark(directory, 'moonshot', now=even_later, expected_recovery='未知')
             self.assertEqual(fa.active(directory, now=even_later)[0]['expected_recovery'],
                              '2026-11-30T00:00:00Z')
-            # 观察时刻刷新：未知重查窗口跟着新观察走。
-            self.assertEqual([e['family'] for e in fa.active(
-                directory, now=even_later + timedelta(seconds=fa.RECHECK_SECONDS - 1))], ['moonshot'])
+
+    def test_unknown_recheck_window_follows_the_latest_observation(self):
+        # 恢复时间始终是「未知」时，6 小时重查窗口跟着最近一次观察走，
+        # 不是从第一次登记算（RECHECK_SECONDS 定义在 _family_availability）。
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='未知')
+            later = T0 + timedelta(hours=2)
+            fa.mark(directory, 'moonshot', now=later, expected_recovery='未知')
+            old_window = T0 + timedelta(seconds=fa.RECHECK_SECONDS + 1)
+            self.assertEqual([e['family'] for e in fa.active(directory, now=old_window)], ['moonshot'])
+            within = later + timedelta(seconds=fa.RECHECK_SECONDS - 1)
+            self.assertEqual([e['family'] for e in fa.active(directory, now=within)], ['moonshot'])
+            past = later + timedelta(seconds=fa.RECHECK_SECONDS + 1)
+            self.assertEqual(fa.active(directory, now=past), [])
 
     def test_remark_after_lapse_starts_a_new_outage(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -211,6 +263,23 @@ class LearnFromResults(unittest.TestCase):
             active = fa.active(directory, now=T0)
             self.assertEqual(active[0]['expected_recovery'], '未知')
 
+    def test_timestamped_diagnostics_keep_the_family_marked(self):
+        # 核实记录的根因路径：日志时间戳不是恢复时间，登记不能因此立刻失效。
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.learn(directory, 'rate_limit',
+                       diagnostic='[2026-11-26T12:00:00Z] 429 usage limit reached; resets in 4 days')
+            active = fa.active(directory, now=T0)
+            self.assertEqual([e['family'] for e in active], ['moonshot'])
+            self.assertEqual(active[0]['expected_recovery'], fa.iso(T0 + timedelta(days=4)))
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            self.learn(directory, 'quota',
+                       diagnostic='2026-11-26T11:59:59Z request failed with 429 rate_limit')
+            active = fa.active(directory, now=T0)
+            self.assertEqual([e['family'] for e in active], ['moonshot'])
+            self.assertEqual(active[0]['expected_recovery'], '未知')
+
     def test_results_without_family_or_failure_kind_learn_nothing(self):
         # 旧格式和替身的腿结果可能没有 family / failure_kind：不炸，也不写登记。
         with tempfile.TemporaryDirectory() as tmp:
@@ -220,6 +289,76 @@ class LearnFromResults(unittest.TestCase):
                 with self.subTest(result=result):
                     self.assertIsNone(fa.learn(directory, result, now=T0))
             self.assertEqual(fa.active(directory, now=T0), [])
+
+
+class EntryFamily(unittest.TestCase):
+    def test_entry_family_recognizes_the_family_field(self):
+        self.assertEqual(fa.entry_family(entry()), 'moonshot')
+        self.assertIsNone(fa.entry_family({'state': '暂不可用'}))
+        self.assertIsNone(fa.entry_family({'family': ''}))
+        self.assertIsNone(fa.entry_family({'family': 5}))
+        self.assertIsNone(fa.entry_family('moonshot'))
+        self.assertIsNone(fa.entry_family(None))
+
+
+class Storage(unittest.TestCase):
+    def test_ledger_directory_is_private_like_the_sibling_run_dirs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'ledger'
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='未知')
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+
+    def test_existing_loose_directory_is_tightened(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / 'ledger'
+            directory.mkdir()
+            directory.chmod(0o755)
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='未知')
+            self.assertEqual(directory.stat().st_mode & 0o777, 0o700)
+
+    def test_mark_replaces_the_entry_atomically(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='未知')
+            with mock.patch.object(os, 'replace', wraps=os.replace) as wrapped:
+                fa.mark(directory, 'moonshot', now=T0 + timedelta(hours=1),
+                        expected_recovery='未知')
+            self.assertTrue(wrapped.called, '登记要靠原子替换落盘，不能就地截断重写')
+            self.assertEqual([p.name for p in directory.iterdir()], ['moonshot.json'])
+
+    def test_failed_write_keeps_the_previous_entry_and_no_leftovers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='2026-11-30T00:00:00Z')
+            with mock.patch.object(os, 'replace', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    fa.mark(directory, 'moonshot', now=T0 + timedelta(hours=1),
+                            expected_recovery='未知')
+            self.assertEqual([p.name for p in directory.iterdir()], ['moonshot.json'])
+            active = fa.active(directory, now=T0)
+            self.assertEqual(active[0]['expected_recovery'], '2026-11-30T00:00:00Z')
+
+    def test_entries_vanished_between_listing_and_read_are_ignored(self):
+        # 并发 clear 删掉的条目当它已经不存在；损坏读不动仍然整轮不放行（fail-closed）。
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            fa.mark(directory, 'moonshot', now=T0, expected_recovery='未知')
+            with mock.patch.object(fa, '_load', side_effect=FileNotFoundError('moonshot.json')):
+                self.assertEqual(fa.active(directory, now=T0), [])
+            self.assertEqual([e['family'] for e in fa.active(directory, now=T0)], ['moonshot'])
+            (directory / 'cursor.json').write_text('{not json', encoding='utf-8')
+            with self.assertRaises(ValueError):
+                fa.active(directory, now=T0)
+
+    def test_corrupt_entry_errors_name_the_file_not_the_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            (directory / 'moonshot.json').write_text('{not json', encoding='utf-8')
+            with self.assertRaises(ValueError) as caught:
+                fa.active(directory, now=T0)
+            message = str(caught.exception)
+            self.assertIn('moonshot.json', message)
+            self.assertNotIn(str(directory), message)
 
 
 class CommandLine(unittest.TestCase):
@@ -254,6 +393,16 @@ class CommandLine(unittest.TestCase):
                                '--expected-recovery', '下周', env=env)
             self.assertNotEqual(bad.returncode, 0)
             self.assertEqual(json.loads(self.run_cli('show', env=env).stdout), [])
+
+    def test_mark_without_expected_recovery_defaults_to_unknown(self):
+        # README 把 --expected-recovery 写成可选：恢复时间没读出来就登「未知」。
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, AIWORK_DATA_DIR=tmp)
+            marked = self.run_cli('mark', '--family', 'moonshot', env=env)
+            self.assertEqual(marked.returncode, 0, marked.stderr)
+            entry = json.loads(self.run_cli('show', env=env).stdout)[0]
+            self.assertEqual(entry['expected_recovery'], '未知')
+            self.assertEqual(set(entry), FIXED_KEYS)
 
     def test_every_cli_help_renders(self):
         # argparse 用 % 展开 help；help 里写裸 %Y-%m-%d 会在渲染帮助（3.14 起连

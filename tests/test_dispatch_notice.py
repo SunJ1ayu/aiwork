@@ -148,6 +148,45 @@ class Notice(unittest.TestCase):
                  'since': '2026-11-30T00:00:00Z', 'expected_recovery': '未知'}
         self.assertEqual(publisher.public_dispatch_report({'unavailable': [dirty]})['unavailable'], [])
 
+    def test_skipped_unavailable_gets_the_same_public_projection_as_unavailable(self):
+        private = '/srv/fixture-user/review-failures/demo on fixture-host token: invalid'
+        entries = [
+            {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
+             'expected_recovery': '未知'},
+            {'family': 'cursor', 'state': '暂不可用', 'since': '2026-11-24T00:00:00Z',
+             'expected_recovery': '2026-12-01T00:00:00Z'},
+            {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+             'expected_recovery': '未知', 'reason': private},
+            {'family': 'xiaomi', 'state': '暂不可用', 'since': private,
+             'expected_recovery': '未知'},
+            {'family': private, 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+             'expected_recovery': '未知'},
+            {'family': 'openai', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+             'expected_recovery': 'unknown'},
+        ]
+        report = {'head': 'a'*40, 'unavailable': list(entries), 'skipped_unavailable': list(entries)}
+        with patch.object(publisher, 'review_token', return_value='token'), \
+             patch.object(publisher._leg_session, 'run'), \
+             patch.object(publisher, 'github', return_value={'id': 123}) as api:
+            publisher.publish_dispatch_record('example/repo', 1, report)
+        body = api.call_args.args[2]['body']
+        for value in ('fixture-user', 'fixture-host', '/srv/', 'token: invalid'):
+            self.assertNotIn(value, body)
+        public = json.loads(body.split('```json\n')[1].split('\n```')[0])
+        for key in ('unavailable', 'skipped_unavailable'):
+            self.assertEqual([item['family'] for item in public[key]],
+                             ['cursor', 'deepseek', 'moonshot'])
+            for item in public[key]:
+                self.assertEqual(set(item), {'family', 'state', 'since', 'expected_recovery'})
+                self.assertEqual(item['state'], '暂不可用')
+
+    def test_public_record_defaults_skipped_unavailable_to_an_empty_list(self):
+        self.assertEqual(publisher.public_dispatch_report({'head': 'a'*40})['skipped_unavailable'], [])
+        dirty = {'family': '/srv/fixture-user', 'state': '暂不可用',
+                 'since': '2026-11-30T00:00:00Z', 'expected_recovery': '未知'}
+        self.assertEqual(publisher.public_dispatch_report(
+            {'skipped_unavailable': [dirty]})['skipped_unavailable'], [])
+
     def test_auto_dispatch_attaches_availability_to_the_dispatch_state(self):
         entry = {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
                  'expected_recovery': '未知'}
