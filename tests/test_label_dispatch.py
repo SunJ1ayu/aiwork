@@ -33,8 +33,8 @@ def state():
     return {'sent':[], 'active':None, 'cutoffs':{}, 'stopped':[]}
 
 class Admission(unittest.TestCase):
-    def plan(self, items, s=None, busy=(), stops=()):
-        return d.plan(items,s or state(),set(busy),set(stops))
+    def plan(self, items, s=None, busy=(), stops=(), **kwargs):
+        return d.plan(items,s or state(),set(busy),set(stops),**kwargs)
 
     def active(self):
         return dict(state(),active={'subject':d.issue_subject(PROJECT['repo'],97),'event_id':10},sent=[d.event_key(PROJECT['repo'],10)])
@@ -60,6 +60,61 @@ class Admission(unittest.TestCase):
         self.assertEqual(d.LABELS[task], 'issues.task.deepseek')
         self.assertEqual(d.LABELS[fix], 'issues.fix.deepseek')
         self.assertEqual(d.label_route(row['project'], fix), 'deepseek-builder')
+
+    def test_unavailable_family_label_is_skipped_with_fixed_fields(self):
+        task = 'aiwork:task:deepseek'
+        row = item(1, [event(1, label=task)], (task,))
+        row['project']['builder_rules'] = {'deepseek': 'deepseek-builder'}
+        entry = {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        p = self.plan([row], unavailable=[entry])
+        self.assertIsNone(p['candidate'])
+        hit = [x for x in p['decisions'] if x['reason'] == d.Reason.FAMILY_UNAVAILABLE]
+        self.assertEqual(len(hit), 1)
+        self.assertEqual(hit[0]['availability'], entry)
+        self.assertEqual(hit[0]['subject'], d.issue_subject(PROJECT['repo'], 1))
+        # 同一个标签没登记时照常派；别家的登记不挡这家。
+        self.assertIsNotNone(self.plan([row])['candidate'])
+        self.assertIsNotNone(self.plan([row], unavailable=[dict(entry, family='xiaomi')])['candidate'])
+
+    def test_availability_is_not_checked_for_legacy_labels(self):
+        row = item(1, [event(1)], (TASK,))
+        entry = {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        self.assertIsNotNone(self.plan([row], unavailable=[entry])['candidate'])
+
+    def test_unavailable_ledger_fail_closed_and_family_skip(self):
+        task = 'aiwork:task:deepseek'
+        row = item(1, [event(1, label=task)], (task,))
+        row['project']['builder_rules'] = {'deepseek': 'deepseek-builder'}
+        class Fake:
+            def observe(self, s): return [row]
+            def busy(self): return set()
+            def accepted(self, c): return True
+            def post(self, c): raise AssertionError('unavailable family must not be delivered')
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as ledger:
+            folder = Path(td)
+            d._family_availability.mark(Path(ledger), 'deepseek',
+                                        now=d._family_availability.utcnow(),
+                                        expected_recovery='未知')
+            with patch.object(d._family_availability, 'default_directory',
+                              return_value=Path(ledger)):
+                result = d.poll({'max_active': 2}, folder, backend=Fake())
+            self.assertTrue(result['ok'])
+            self.assertTrue(any(x['reason'] == d.Reason.FAMILY_UNAVAILABLE
+                                for x in result['decisions']))
+            saved = json.loads((folder/d.FILES['state']).read_text())
+            self.assertEqual(saved['sent'], [])
+            # 登记读不动时整轮失败收场：不派活、状态不动。
+            path = folder/d.FILES['state']
+            before = path.read_bytes()
+            with patch.object(d._family_availability, 'default_directory',
+                              return_value=Path(ledger)), \
+                 patch.object(d._family_availability, 'active',
+                              side_effect=ValueError('corrupt ledger detail')):
+                broken = d.poll({'max_active': 2}, folder, backend=Fake())
+            self.assertFalse(broken['ok'])
+            self.assertEqual(path.read_bytes(), before)
 
     def test_legacy_and_family_labels_never_dispatch_twice(self):
         for base in (TASK, FIX):

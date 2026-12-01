@@ -119,6 +119,55 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(records[0]['attempts'], [])
                 self.assertEqual(records[-1], result)
 
+    def test_unavailable_families_never_start_and_stay_out_of_the_draw(self):
+        entry = {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=2, order=['a', 'b', 'c', 'd'])
+        state['unavailable'] = [entry]
+        families = {'a': 'deepseek', 'b': 'moonshot', 'c': 'xiaomi', 'd': 'openai'}
+        calls = []
+        frames = iter([(False, False, 1), (True, True, 0)])
+        lock = threading.Lock()
+
+        def run(leg, model, head):
+            with lock:
+                calls.append(leg)
+                state['pass_families'].append(families[leg])
+                state['reviewed_families'].append(families[leg])
+                floor, goal, missing = next(frames)
+                result_frame(state, state['pass_families'], state['reviewed_families'],
+                             floor, goal, missing)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(report['draw'], ['a', 'c'])
+        self.assertEqual(report['initial'], ['a', 'c'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a', 'c'])
+        self.assertNotIn('b', calls)
+        self.assertEqual(report['unavailable'], [entry])
+
+    def test_availability_learned_mid_round_blocks_the_next_dispatch(self):
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            if leg == 'a':
+                state['unavailable'] = [entry]
+                return {'ok': False, 'reason': 'reported failure'}
+            result_frame(state, ['b'], ['b'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['draw'], ['a', 'b'])
+        self.assertEqual(report['reserve'], ['b'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+
     def test_public_record_failure_stops_before_starting_any_model(self):
         from unittest.mock import Mock
         run = Mock()
