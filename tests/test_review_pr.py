@@ -123,6 +123,34 @@ class ReviewHandoffTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "head_changed"):
                 module.auto_dispatch('fixture/project', 12, 'openai', expected_head='a' * 40)
 
+    def test_request_and_builder_family_flags_are_gone(self):
+        # 执行方交接（--request）和自报家族（--builder-family）删掉：命令行不再
+        # 接受这两个参数，接受它们的旧路径（交回评审请求、按自报家族排除）也删掉。
+        module = load_script()
+        for args in (['review-pr', '12', '--repo', 'fixture/project', '--request',
+                      '--builder-family', 'openai'],
+                     ['review-pr', '12', '--repo', 'fixture/project', '--auto',
+                      '--builder-family', 'openai']):
+            with self.subTest(args=args):
+                with patch('sys.argv', args), patch.dict(os.environ), \
+                        patch.object(module, 'review_request',
+                                     return_value={'argv': []}) as request, \
+                        patch.object(module, 'auto_dispatch', return_value=0) as auto, \
+                        patch.object(module, 'check_app_role', return_value='review'), \
+                        patch.object(module, '_leg_session'), \
+                        patch.object(module, 'data_dir'), \
+                        patch.object(module, 'check_programs'), \
+                        patch.object(module, 'require_latest_aiwork_main'), \
+                        patch.object(module, 'aiwork_main_commit', return_value='a' * 40):
+                    os.environ.pop('AIWORK_BUILDER_FAMILY', None)
+                    try:
+                        code = module.main()
+                    except SystemExit as stopped:
+                        code = stopped.code
+                self.assertNotEqual(code, 0, '这两个参数不再被接受')
+                request.assert_not_called()
+                auto.assert_not_called()
+
 
 class PublicationNetworkTests(unittest.TestCase):
     def setUp(self):

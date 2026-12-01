@@ -228,6 +228,25 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(report['skipped_unavailable'], [entry])
         self.assertEqual(report['unavailable'], [entry])
 
+    def test_exclusion_comes_only_from_the_gate(self):
+        # 排除清单只用关卡从推送记录认定的作者（#245 第 2 条「自报多余且可能
+        # 报错」）：执行方自报的家族不追加进排除清单，它是正常候选照样能进
+        # 抽选和备用顺序；关卡排除的照旧不派。
+        state = view(target=1, order=['a', 'b', 'd'])
+        families = {'a': 'deepseek', 'b': 'xiaomi', 'd': 'openai'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'xiaomi')
+        self.assertEqual(report['draw'], ['a', 'b'], '自报的家族照样是候选')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['reserve'], ['b'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+
     def test_builder_family_in_ledger_is_not_a_skipped_family(self):
         # 执行方家族本来就不进抽选结果和备用顺序，登记里有它也不算
         # 「因暂不可用跳过」：没因为暂不可用拿掉过它。

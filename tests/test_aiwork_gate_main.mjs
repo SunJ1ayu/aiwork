@@ -474,7 +474,10 @@ function runDispatchBridge(apiUrl, builderFamily='openai', extraEnv={}) {
     });
     let out='',err='';child.stdout.on('data',chunk=>out+=chunk);child.stderr.on('data',chunk=>err+=chunk);
     child.on('close',code=>resolve({code,out,err}));
-    child.stdin.end(JSON.stringify({repository:'o/r',number:10,builder_family:builderFamily}));
+    // 传 null 表示输入里没有自报家族这个字段（删掉执行方交接后的形态）。
+    child.stdin.end(JSON.stringify(builderFamily === null
+      ? {repository:'o/r',number:10}
+      : {repository:'o/r',number:10,builder_family:builderFamily}));
   });
 }
 function dispatchReview(family, verdict='PASS', id=1, completeness='complete') {
@@ -521,6 +524,18 @@ test('派发桥的作者排除跟随关卡，已知作者与 UNKNOWN 都从关�
       assert.equal(state.minimum_met,true);
     } finally {gh.server.close();}
   }
+});
+test('派发桥不收执行方自报家族，排除清单只用关卡给的',async()=>{
+  // 桥的输入里没有 builder_family（作者由关卡从推送记录认定，#245 第 2 条）；
+  // 输出的排除清单就是关卡认定的作者家族，不追加任何执行方自报。
+  const current=dispatchPolicy();
+  const gh=await fakeGitHub({dispatchPolicy:current,actorLogin:'SunJ1ayuBoT',
+    reviews:[dispatchReview('deepseek','PASS',1)]});
+  try {
+    const result=await runDispatchBridge(gh.url,null);assert.equal(result.code,0,result.err);
+    const state=JSON.parse(result.out);
+    assert.deepEqual(state.excluded,['anthropic'],'排除清单只含关卡认定的作者家族');
+  } finally {gh.server.close();}
 });
 test('执行方已有 PASS 时派发记录保留真关卡结论，只跳过执行方派腿',async()=>{
   const current=dispatchPolicy();
