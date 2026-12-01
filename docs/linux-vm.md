@@ -22,7 +22,7 @@ Mac 运行 Lima、OpenClaw、autoloop 中台。按[钥匙隔离决定](https://g
 
 ## 1. Mac：准备 Lima，再创建全新的实例
 
-使用 Mac 本人的终端，不能用 root 跑 `limactl`。从 Lima 上述正式发行页下载 `lima-2.3.0-Darwin-arm64.tar.gz` 和 `SHA256SUMS`，在同一临时目录里核对：
+使用 Mac 业主的终端，不能用 root 跑 `limactl`。从 Lima 上述正式发行页下载 `lima-2.3.0-Darwin-arm64.tar.gz` 和 `SHA256SUMS`，在同一临时目录里核对：
 
 ```bash
 awk '$2 == "lima-2.3.0-Darwin-arm64.tar.gz"' SHA256SUMS > lima-selected.sha256
@@ -53,7 +53,7 @@ limactl shell --workdir=/ "$AIWORK_VM_NAME" sudo -i
 
 `limactl copy` 只发送这一个公开程序，不共享目录。检查失败就停下，不继续放凭证。每次重启、改 Lima 配置、插拔或改存储以后，都要从 guest 初始挂载命名空间重新检查。
 
-**可选外接盘**：在创建新实例以前，把 `LIMA_HOME` 指到本人选定的已挂载目录，只在本机 shell 设置中保存它；每次运行 Lima 前先确认盘已挂好，不能让缺盘时自动建同名目录。最好使用加密磁盘。不要把实际盘名、路径写进模板、PR 或日志。Mac 上 autoloop 中台继续放在内置盘，不随 `LIMA_HOME` 搬动。
+**可选外接盘**：在创建新实例以前，把 `LIMA_HOME` 指到业主选定的已挂载目录，只在本机 shell 设置中保存它；每次运行 Lima 前先确认盘已挂好，不能让缺盘时自动建同名目录。最好使用加密磁盘。不要把实际盘名、路径写进模板、PR 或日志。Mac 上 autoloop 中台继续放在内置盘，不随 `LIMA_HOME` 搬动。
 
 ## 2. guest：安装两份独立 Node 和 CLI
 
@@ -128,7 +128,7 @@ export PATH="$HOME/.config/aiwork/programs:/opt/aiwork/bin:/usr/local/bin:/usr/b
 
 ### 评审机 AppArmor 安装检查
 
-新装、重装或升级 AppArmor / Bubblewrap 后，在放入正式评审前由获授权的本机操作员核对 Ubuntu 的 `bwrap-userns-restrict` 配置；这不是 aiwork 仓库配置。依据为 [#167 的业主批准与来源限制](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7158515090)，部署回报见 [同日记录](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7160049831)。
+新装、重装或升级 AppArmor / Bubblewrap 后，在放入正式评审前由本机操作员核对 Ubuntu 的 `bwrap-userns-restrict` 配置；这不是 aiwork 仓库配置。依据为 [#167 的业主批准与来源限制](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7158515090)，部署回报见 [同日记录](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7160049831)。
 
 1. 用 `dpkg-query`、`dpkg -L` 核对已安装 AppArmor 包及其提供的 profile；本机没有时只从 Ubuntu 官方软件源取得对应版本的官方配置。核对 profile 的附着对象是系统 Bubblewrap，按该发行版的 `apparmor_parser` 加载方法安装。配置实际位置、包版本、加载与撤回命令留在机器本地；找不到官方配置或附着对象不符就停下，不手写放宽权限的替代品。
 2. 用 `aa-status` 和内核审计核对配置已加载，整机非特权用户命名空间限制仍开启；不能关闭 AppArmor、整机限制或 Codex 命令沙箱，也不把腿提权。只看 profile 文件存在不算生效。
@@ -138,7 +138,7 @@ export PATH="$HOME/.config/aiwork/programs:/opt/aiwork/bin:/usr/local/bin:/usr/b
 
 在每台 guest 的本机设置目录建立权限 600 的 `review.env`，格式与行为见 [README「评审位置」](../README.md#评审位置)。执行方选 `external`，评审方选 `local`；默认模板内存不变，小机器可在新实例的本机配置调到 2GiB，不能低于它，不修改公共模板中的默认值。
 
-执行方部署 [执行方登记](../gate/README.md#执行方登记) 中配置对应的私钥。未切换的任务继续使用 `build`。评审方只部署 `review` 角色配置及对应私钥、各家评审登录。不要克隆已经放过凭证的执行方磁盘来建立评审机；使用干净模板、分别 clone 公开代码。私钥经本人已有的非公开入口逐项部署，不整包复制配置，不在命令行或日志中展示。旧副本是否删除、旧钥匙是否轮换由本人决定，本 PR 不移动或销毁任何凭证。
+执行方部署 [执行方登记](../gate/README.md#执行方登记) 中配置对应的私钥。未切换的任务继续使用 `build`。评审方只部署 `review` 角色配置及对应私钥、各家评审登录。不要克隆已经放过凭证的执行方磁盘来建立评审机；使用干净模板、分别 clone 公开代码。私钥经业主已有的非公开入口逐项部署，不整包复制配置，不在命令行或日志中展示。旧副本是否删除、旧钥匙是否轮换由业主决定，本 PR 不移动或销毁任何凭证。
 
 两台各领不同的 worker 身份；Mac 的派活方固定将写代码任务交给执行方、评审任务交给评审方。实例名和 worker 路由只放 Mac 本机设置，执行方不能指定评审目的地。两台不保存对方登录钥匙，不开放互相登录的通道；从两边实测对方登录失败，检查磁盘、挂载、SSH 授权和中台路由，不把程序的角色检查当成虚拟机隔离证明。
 
@@ -158,12 +158,12 @@ Cursor 的 CLI 由发布侧监管入口创建独立进程空间，再降到普�
 
 ### 评审账号部署与真机验证
 
-以下由业主在评审机完成，执行方不远程操作，不复制或查看真实钥匙、登录内容：
+以下动手人按 [机器设置目录](machine-settings.md#其他同类设置的入口) 分工，执行方不远程操作，不复制或查看真实钥匙、登录内容：
 
 1. 建立带独立 home 和私有主组的普通账号，例如 `useradd --create-home --user-group --shell /bin/bash aiwork-leg`；home 权限设为 700。不赋予管理权限，不加入发布账号的组。系统须有 `util-linux`，发布程序须能创建进程与挂载命名空间；普通账号不需要挂载权限。
 2. 发布程序、设置、数据仍归 root，目录保持 700、私有文件保持 600；核对发布 checkout（例如 `/opt/aiwork`）不可被腿读取或改写。GitHub 钥匙原位置不动，不新建 App。用 `aiwork-config path review-user.env` 定位，写入 `user=aiwork-leg`，该文件由 root 独立持有，其他账号不可改；`review.env` 仍选 `local`。这里只声明新字段，账号规则入口见 [运行实现](../bin/_leg_session.py)。
 3. root 在腿 home 外建立独立运行设置目录（例如 `/etc/aiwork-leg`）：目录和配置归 root、腿的私有主组，目录 750、配置 640；在 `review-user.env` 增加 `settings=/etc/aiwork-leg`。按 README「本机设置」在该目录登记程序及模型、reader 参数和供应商配置。程序及完整安装依赖由 root 管理，腿只能读取执行；程序不能安装在腿可改写的 home 下，也不能仍指向发布账号的私有目录。不把 GitHub 角色、钥匙或发布设置放进这个目录。相对设置仍相对该目录解析；需要的固定原生 CLI 配置可放 `home/`，不要把登录内容放模板。
-4. 业主以 `sudo -iu aiwork-leg` 亲手完成各家登录，路径可用 `AIWORK_CONFIG_DIR=/etc/aiwork-leg /opt/aiwork/bin/aiwork-config login-path 供应商` 定位（发布 checkout 私有时，使用已部署给普通账号的公开工具副本）。登录目录属于腿账号，不使用目录链接指向发布账号。API 供应商固定设置由业主在 root 持有的运行设置目录填写。旧 home 中的模型设置、程序登记、Git/CLI 配置和插件不会被评审加载；登录如何保留由业主决定，不整包复制发布账号 home。本实现不删除旧登录或共享工作区。
+4. 按目录分工以 `sudo -iu aiwork-leg` 完成各家登录，路径可用 `AIWORK_CONFIG_DIR=/etc/aiwork-leg /opt/aiwork/bin/aiwork-config login-path 供应商` 定位（发布 checkout 私有时，使用已部署给普通账号的公开工具副本）。登录目录属于腿账号，不使用目录链接指向发布账号。API 供应商固定设置按目录分工在 root 持有的运行设置目录填写。旧 home 中的模型设置、程序登记、Git/CLI 配置和插件不会被评审加载；登录如何保留由业主决定，不整包复制发布账号 home。本实现不删除旧登录或共享工作区。
 5. 发布数据目录的 `review-account/` 由工具建立并保持 root 私有，里面的运行组计数器须保留，不手工清零或回滚；工具会避开已有系统组和已分配的从属组范围。不要给其他服务分配这里使用的运行组，专用范围以 [运行组分配实现](../bin/_leg_session.py) 为准。升级到有符号编号分配后，旧 `group-counter` 保留，新 `group-counter-signed` 独立递增；两代范围不相交，升级或退回旧版均不清除任何计数文件。临时目录随本次调用回收；这不改变任何系统账号或组的配置。
 
 
@@ -177,11 +177,11 @@ Cursor 的 CLI 由发布侧监管入口创建独立进程空间，再降到普�
 
 **只能合并后核实**：正式 `review-pr --auto` 必须由发布账号从最新 main 运行。新代码进入 main 后，由派活方发送一单授权评审，核实真实自动发布的账号、目标、head、模型及结论块；再检查失败归档/重发和重启后的账号分工。合并前小任务及离线发布桩不能代替这条证据。每一项未执行或失败均保留为未验收，不能写成已通过。
 
-Mac 本机部署验收另交本人完成，PR 中的 Linux 测试不能代替：
+Mac 本机部署验收动手人见 [机器设置目录](machine-settings.md#检出版本与固定提示)，PR 中的 Linux 测试不能代替：
 
 1. 记录两台独立实例与代码版本；各自运行 `check-vm-isolation`，核对没有共享、互相登录通道；角色配置按 [角色检查入口](../bin/_aiwork_config.py) 核对。执行方各带本家派活家族（`AIWORK_BUILDER_FAMILY`）运行 `aiwork-config check-app-role build`，解析到[执行方登记](../gate/README.md#执行方登记)里本家的角色并各自通过，本家角色换令牌（`gh-app-token build --grant`）也各自成功；不带派活家族只解析成通用 `build`，只放 `build.env` 也能通过，验不出各执行方角色是否部署。评审方 `aiwork-config check-app-role review` 应通过；交换角色检查均应拒绝。
 2. 执行方不放评审私钥，直接运行正式评审及重发入口应在联网前拒绝；只生成交接资料。评审方不放构建和汇总钥匙，构建取令牌入口应在换令牌前拒绝。检查真实文件部署，不能只信角色设置。
-3. 从派活方发送一单本人授权的评审，核实实际 worker、PR head、作者与发布结果；旧 head 交接应拒绝，失败保存和重发仅留在评审机。两台重启后重新检查隔离与路由。
+3. 从派活方发送一单业主授权的评审，核实实际 worker、PR head、作者与发布结果；旧 head 交接应拒绝，失败保存和重发仅留在评审机。两台重启后重新检查隔离与路由。
 4. 按上方账号部署与真机清单核实评审机内部边界；上述验收不代表可以取消业主批准。任何一步缺证据，都不能写已通过。
 5. 写代码机每家各真接一张单：真读到一张派来的任务单、连上 GitHub；其余对照 [#171 决定一](https://github.com/SunJ1ayu/aiwork/issues/171#issuecomment-6998669468)的同一份共同执行规矩逐项核对，共用这一份，不各写一套。
 6. 以后每次部署改动，都要用一张真单从头跑一遍才算验收（[业主 2026-11-19 决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7000910124)「另定」）。
@@ -247,7 +247,7 @@ systemctl enable --now agent-autoloop
 
 ### 接单程序容量核对
 
-写代码机接单容量由本机操作员调整；评审机接单容量：业主决定，获授权的本机操作员照业主转交的操作单做。两者调整前后均使用本节；本节是接单实例约束的唯一操作说明。
+接单容量的动手人见 [机器设置目录](machine-settings.md#写代码容量) 和 [评审容量](machine-settings.md#评审容量)。两者调整前后均使用本节；本节是接单实例约束的唯一操作说明。
 
 1. 从实际服务的账号、HOME 和启动参数定位本机 `config.json`，按固定上游 [设置格式](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[加载入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts) 及 [执行入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts) 核对 `worker.capacity` 和生效方式；不从另一台机器或另一账号的设置推断。
 2. 已获授权的修改按原服务方式重启；**不要启动第二个接单实例**。检查原服务状态、启动命令和实际进程，确认目标 worker 身份只有一个接单实例；它启动的任务子进程不计作第二个接单实例。不能只看中台心跳或服务配置文件。
@@ -306,7 +306,7 @@ bash bin/rust-check-review-tooling
 
 本节是评审交接更新后的操作步骤；以下步骤尚未由本次执行方在评审机真机验证。配置字段、容量与恢复语义只见 [评审派发入口](review-handoff.md)。以下由业主在 Mac 和评审机操作，执行方不登录评审机，不修改任何机器配置。
 
-1. 内存这一步例外：业主决定，获授权的本机操作员照业主转交的操作单做。按 [业主决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7101735047)，先在 Mac 将评审机内存加到 6 GiB，核对 guest 实际可用内存；保持写代码机和评审机的隔离。停止旧评审入口接新单，等待旧轮次退出，保留原设置和运行记录，按交接入口说明完成升级。
+1. 内存这一步例外：动手人见 [机器设置目录](machine-settings.md#其他同类设置的入口)。按 [业主决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7101735047)，先在 Mac 将评审机内存加到 6 GiB，核对 guest 实际可用内存；保持写代码机和评审机的隔离。停止旧评审入口接新单，等待旧轮次退出，保留原设置和运行记录，按交接入口说明完成升级。
 2. 按 [机器设置目录「评审容量」](machine-settings.md#评审容量) 定位交接 SETTINGS 的 `concurrency`、中台评审组与评审机接单设置，按各定义入口核对本次目标和实际加载；接单服务另按 [接单程序容量核对](#接单程序容量核对) 验证实例。核对发布账号、普通腿账号、命名空间能力与运行提交，不公开配置内容。
 3. 从 Mac 中台提交两个不同 PR 当前 head 的授权评审请求，核对两轮确实重叠、检出路径不同、原源码检出未切换、任务和结果互不覆盖；另发一个已完成 head 的重复请求，核对直接返回已交接，未申请交接容量、未创建新检出、未读取 GitHub、没有再次正式派腿。核对接单程序确实同时持有两轮、中台未限成一轮；不能仅凭三个设置值宣称生效。再提交超过容量的请求，确认排队。核对实际发布身份、目标 PR、head 和关卡认可的 CI，不用模拟测试替代。
 4. 重叠运行时用 `free -m`、`vmstat 1` 及进程内存统计记录空闲量、峰值、交换区和内核内存不足记录；观察两轮从开始到结束，不能只看启动瞬间。记录是否有腿被内存不足终止。内存不够或隔离检查失败时停止验收，交业主调整，不擅改容量或隔离。
