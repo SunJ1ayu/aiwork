@@ -107,7 +107,7 @@ MiMo 不需要 mimocode，也不读取它的登录信息、项目配置或运行
 
 ## 本机设置
 
-新建 Linux 虚拟机见 [Agent 安装说明](docs/linux-vm.md)。
+新建 Linux 虚拟机见 [Agent 安装说明](docs/linux-vm.md)。跨机器设置的责任人、配套关系与部署核对见 [机器设置清单](docs/machine-settings.md)。
 
 仓库只保存工作流；本机设置统一放在 `~/.config/aiwork/`（目录权限 700）：
 

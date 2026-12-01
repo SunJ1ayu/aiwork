@@ -2,7 +2,7 @@
 
 这是新机器的安装步骤，不是切换指令。依据是 [路线决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-6686152849)、[缩小范围的决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-6708987865)。本单合并后，还须由 Mac 上的执行方在**新建**虚拟机里完整验证，再交汇总安排正式切换；此前正式发布仍在服务器。现有试验虚拟机不动。
 
-Mac 的中台、标签来源、运行诊断和替换步骤见 [Mac 宿主运行手册](mac-host.md)。
+Mac 的中台、标签来源、运行诊断和替换步骤见 [Mac 宿主运行手册](mac-host.md)。跨机器设置与版本核对见 [机器设置清单](machine-settings.md)。
 
 ## 安装布局与版本
 
@@ -126,6 +126,14 @@ export PATH="$HOME/.config/aiwork/programs:/opt/aiwork/bin:/usr/local/bin:/usr/b
 
 逐项执行 `python3 --version`、`node --version`、`kimi --version`、`claude --version`、`cursor-agent --version`、`codex --version`，再对本次要用的各腿执行 `aiwork-config check-programs 入口名`。任一 ARM 程序失败就停下，不放松防护让它跑。
 
+### 评审机 AppArmor 安装检查
+
+新装、重装或升级 AppArmor / Bubblewrap 后，在放入正式评审前由获授权的本机操作员核对 Ubuntu 的 `bwrap-userns-restrict` 配置；这不是 aiwork 仓库配置。依据为 [#167 的业主批准与来源限制](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7158515090)，部署回报见 [同日记录](https://github.com/SunJ1ayu/aiwork/issues/167#issuecomment-7160049831)。
+
+1. 用 `dpkg-query`、`dpkg -L` 核对已安装 AppArmor 包及其提供的 profile；本机没有时只从 Ubuntu 官方软件源取得对应版本的官方配置。核对 profile 的附着对象是系统 Bubblewrap，按该发行版的 `apparmor_parser` 加载方法安装。配置实际位置、包版本、加载与撤回命令留在机器本地；找不到官方配置或附着对象不符就停下，不手写放宽权限的替代品。
+2. 用 `aa-status` 和内核审计核对配置已加载，整机非特权用户命名空间限制仍开启；不能关闭 AppArmor、整机限制或 Codex 命令沙箱，也不把腿提权。只看 profile 文件存在不算生效。
+3. 按下方「评审账号部署与真机验证」的生产降权入口运行 Codex 离线小任务，确认能建立命令沙箱、读取无害标记，不能读写发布侧文件和凭证、不能出网。然后在授权目标上按「Codex 运行组兼容性验收」完成正式入口验收；仅修好回环网络不证明正式调用通过。配置改动结果及未验收项回报对应 issue，不上传 profile 原文或私人路径。
+
 ## 角色部署与评审交接
 
 在每台 guest 的本机设置目录建立权限 600 的 `review.env`，格式与行为见 [README「评审位置」](../README.md#评审位置)。执行方选 `external`，评审方选 `local`；默认模板内存不变，小机器可在新实例的本机配置调到 2GiB，不能低于它，不修改公共模板中的默认值。
@@ -202,7 +210,7 @@ chmod 755 "$HOME/.local/bin/agent-autoloop"
 
 这是 Node 自带 TypeScript 支持的程序，不需要 `npm install`。上面的启动器用绝对路径选 Node，不改变测试用的 `node`。Mac 上复用已安装的 Node（要求 >=24；试用用过 Node 26），使用同一固定 tag，按上游该 tag 的 [INSTALL.md](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/INSTALL.md)和 [正式配置手册](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/skills/agent-autoloop/SKILL.md)配置中台；`hub.listen` 只用 `127.0.0.1:3350`，Mac 不配 worker。中台的 owner/channel Key 留在 Mac，guest 只领 worker Key。通知只保留 OpenClaw 一个通道，桌面通知关闭；不改现有 OpenClaw 程序。
 
-在 Mac 本机设置中生成一个专用于新 guest 的 worker 身份（不复用试验 worker），通过非公开本机操作交给 guest。guest 的 `~/.agent-autoloop/config.json` 只需 `url`、`worker.name`、`worker.key`，字段见上游 `host/config.ts`；地址为 `http://host.lima.internal:3350`。文件 600、父目录 700，不放 `hub`、`owner` 或 `channels`。不要把 Key 填进公开示例、终端录屏或命令行参数。
+在 Mac 本机设置中生成一个专用于新 guest 的 worker 身份（不复用试验 worker），通过非公开本机操作交给 guest。guest 的 `~/.agent-autoloop/config.json` 只需 `url`、`worker.name`、`worker.key`，字段定义见 [上游协议入口](#上游协议入口)；地址为 `http://host.lima.internal:3350`。文件 600、父目录 700，不放 `hub`、`owner` 或 `channels`。不要把 Key 填进公开示例、终端录屏或命令行参数。
 
 确认从 guest 连通中台，Mac 本地核实监听地址仍是回环地址；不改为 `0.0.0.0`，不挂载目录，不开隧道。步骤 1 已禁用 guest 到 Mac 的自动端口转发；guest 主动访问中台不受此限制。网络访问不是目录隔离检查能证明的事实，需要真机复验。
 
@@ -232,6 +240,36 @@ systemctl enable --now agent-autoloop
 ```
 
 没有 `rules.json` 派活规则也不往正式中台发试验事件；本单只验连接和重启恢复。不要执行 `agent-autoloop service install` 再叠一个 user 服务。
+
+### 上游协议入口
+
+固定上游版本及配置手册见本节安装步骤。派活组的 `parallel` 字段、准入与 lane 协议源码为 [kernel/decide.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/kernel/decide.ts)，中台运行与事件表结构为 [host/state.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/state.ts)。接单设置字段见下方 [接单程序容量核对](#接单程序容量核对) 的设置格式入口。其他手册、目录和源码注释只指向本入口，不另列版本或源码文件清单。版本链接与 `AUTOLOOP_TAG` 的一致性由 `tests/test_vm_isolation.py` 的 `test_release_references_track_their_definitions` 检查。
+
+### 接单程序容量核对
+
+写代码机接单容量由本机操作员调整；评审机接单容量：业主决定，获授权的本机操作员照业主转交的操作单做。两者调整前后均使用本节；本节是接单实例约束的唯一操作说明。
+
+1. 从实际服务的账号、HOME 和启动参数定位本机 `config.json`，按固定上游 [设置格式](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[加载入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts) 及 [执行入口](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts) 核对 `worker.capacity` 和生效方式；不从另一台机器或另一账号的设置推断。
+2. 已获授权的修改按原服务方式重启；**不要启动第二个接单实例**。检查原服务状态、启动命令和实际进程，确认目标 worker 身份只有一个接单实例；它启动的任务子进程不计作第二个接单实例。不能只看中台心跳或服务配置文件。
+3. 记录固定上游程序版本、加载结果和实例核对结果，实际设置原文只留本机。随后按写代码机或评审机各自的并行验收核实运行目标、排队及资源，不以字段一致代替真单验收。
+
+### 运行参数与版本核对
+
+本机操作员在相关入口、身份登记、工作流或运行依赖合并后，按 PR 的部署范围逐个检查写代码机和评审机的实际使用账号；有专门迁移顺序时按 [执行方登记部署](../gate/README.md#执行方登记)。
+
+1. 从接单服务、执行方启动命令、评审 SETTINGS 的 `checkout` 及标签扫描服务命令定位各份完整检出和程序链接。核对 `git status --short`、`git rev-parse HEAD` 与批准版本；root 的检出不能代表普通账号副本，保留正在使用的任务工作树。部署更新与状态保留按 [评审入口升级](review-handoff.md#评审标签触发) 或对应安装步骤办理。
+2. 按 [README 本机设置](../README.md#本机设置) 执行 `aiwork-config runtime --help` 和本次参数查询，使用实际 direct/reader 上下文并核对服务环境覆盖；程序预检及实际版本命令按安装步骤执行。接口超时和重试分别查 [交接入口](review-handoff.md)、[关卡请求](../gate/github.mjs)、[关卡流程](../gate/run.mjs)，没有本机覆盖入口的项目不当成可调字段。
+3. 对正式评审，在本机该轮结果里核对 `aiwork_main`、PR head 和策略版本，另核对部署检出和扫描服务加载的版本；不能只凭每轮检出更新推断引导与扫描代码已换版。
+4. 对工作流副本，在各实际账号目标根运行 `sync-workflow-docs --check --target-root "$TARGET_ROOT"`。差异先检查，再按 [同步工具](../bin/sync-workflow-docs) 支持的方式同步、复查；映射只由工具定义，不盲目覆盖漂移文件。固定提示的核对另见 [宿主版本与固定提示核对](mac-host.md#宿主版本与固定提示核对)。
+
+### 评审标签扫描部署核对
+
+由本机操作员核对评审机实际采用的服务和定时调度，不假定某一套服务管理器。命令和升级定义见 [评审标签触发](review-handoff.md#评审标签触发)；历史缺口来源为 [#258 部署回报](https://github.com/SunJ1ayu/aiwork/issues/258#issuecomment-7271011618)。
+
+1. 核对加载的调度周期、启动命令、运行账号、SETTINGS、程序路径及数据根目录，确认启动的是已批准入口，且与正式交接的本机配置对应。部署版本检查按「运行参数与版本核对」。
+2. 对照下一次触发、上次完成、退出结果、当前扫描阶段及扫描日志；区分时钟周期与上次结束后等待的调度方式，以及扫描排队、长扫描和停止。服务存在或 worker 在线都不代表扫描已成功。
+3. 用下一张已有授权、确需评审标签的真单验收：核对标签事件被处理、目标 PR 当前 head 上出现一轮派发记录，同一事件的后续扫描不重复派发，并核对实际隔离执行结果。没有授权目标时保持未验收，不制造正式派活事件；结果记到本次部署待办（历史缺口见 [#258](https://github.com/SunJ1ayu/aiwork/issues/258)）。
+4. 看门人的监控和报警验收按 [看门人部署核对](mac-host.md#看门人部署核对)；仅收到本次扫描结果不能证明停扫报警已经接好。
 
 ## 5. guest：检查和全套测试
 
@@ -268,12 +306,12 @@ bash bin/rust-check-review-tooling
 
 本节是评审交接更新后的操作步骤；以下步骤尚未由本次执行方在评审机真机验证。配置字段、容量与恢复语义只见 [评审派发入口](review-handoff.md)。以下由业主在 Mac 和评审机操作，执行方不登录评审机，不修改任何机器配置。
 
-1. 按 [业主决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7101735047)，先在 Mac 将评审机内存加到 6 GiB，核对 guest 实际可用内存；保持写代码机和评审机的隔离。停止旧评审入口接新单，等待旧轮次退出，保留原设置和运行记录，按交接入口说明完成升级。
-2. 按业主决定的目标轮数核对三处：评审机原 SETTINGS 的 `concurrency`（定义见交接入口）；Mac 中台评审组的同时上限；评审机接单程序 `~/.agent-autoloop/config.json` 的 `worker.capacity`。第三处是外部 agent-autoloop 的本机设置，读取与传递见固定安装版本的 [host/config.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/config.ts)、[host/up.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/host/up.ts)，执行容量判断见 [worker/worker.ts](https://github.com/KKKKhazix/agent-autoloop/blob/v1.6.1/worker/worker.ts)。三处分别控制入口准入、中台派发、接单机器容量，跨两个程序和两台机器，不能仅在本仓库收成一个设置；不复制上游程序或兜底值。以后调整轮数，逐一核对三处，不改代码。接单程序启动时读取设置，修改后由业主按原服务方式重启，并核对服务账号、实际配置位置与运行版本；不要启动第二个接单实例。核对发布账号、普通腿账号和命名空间能力，记录运行的 main 提交；不公开配置内容。
+1. 内存这一步例外：业主决定，获授权的本机操作员照业主转交的操作单做。按 [业主决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7101735047)，先在 Mac 将评审机内存加到 6 GiB，核对 guest 实际可用内存；保持写代码机和评审机的隔离。停止旧评审入口接新单，等待旧轮次退出，保留原设置和运行记录，按交接入口说明完成升级。
+2. 按 [机器设置目录「评审容量」](machine-settings.md#评审容量) 定位交接 SETTINGS 的 `concurrency`、中台评审组与评审机接单设置，按各定义入口核对本次目标和实际加载；接单服务另按 [接单程序容量核对](#接单程序容量核对) 验证实例。核对发布账号、普通腿账号、命名空间能力与运行提交，不公开配置内容。
 3. 从 Mac 中台提交两个不同 PR 当前 head 的授权评审请求，核对两轮确实重叠、检出路径不同、原源码检出未切换、任务和结果互不覆盖；另发一个已完成 head 的重复请求，核对直接返回已交接，未申请交接容量、未创建新检出、未读取 GitHub、没有再次正式派腿。核对接单程序确实同时持有两轮、中台未限成一轮；不能仅凭三个设置值宣称生效。再提交超过容量的请求，确认排队。核对实际发布身份、目标 PR、head 和关卡认可的 CI，不用模拟测试替代。
 4. 重叠运行时用 `free -m`、`vmstat 1` 及进程内存统计记录空闲量、峰值、交换区和内核内存不足记录；观察两轮从开始到结束，不能只看启动瞬间。记录是否有腿被内存不足终止。内存不够或隔离检查失败时停止验收，交业主调整，不擅改容量或隔离。
 5. 用授权的小任务验证排队、中断和恢复；在独立验收配置中缩短总时限，让挂住的假评审超时，确认其另建会话的后代也退出、下一轮能接纳。模拟坏记录只操作独立验收数据，不改生产成功记录。旧成功记录必须先核对转存并能阻止重复。用独立验收夹具让预检取令牌和读派发状态各短暂失败一次，核对沿正式入口退避后能派腿；让总时限落在持久完成记录写入之后，核对回执仍报告该次完成结果；落在提交完成记录之前则仍报告未完成。不得改生产记录或制造真实凭证故障。
-6. 将版本、环境、实际并发、独立检出、去重、超时清理、各次结果、内存峰值及未验收项回报汇总；不包含配置原文、登录或钥匙。未运行或未通过的项目保持未验收。
+6. 将版本、环境、实际并发、独立检出、去重、超时清理、各次结果、内存峰值及未验收项回报汇总，脱敏结论记到本次部署对应 issue（历史缺口见 [#216](https://github.com/SunJ1ayu/aiwork/issues/216)）；不包含配置原文、登录或钥匙。未运行或未通过的项目保持未验收。
 
 ### 评审发布验收
 

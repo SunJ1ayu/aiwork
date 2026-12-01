@@ -35,7 +35,7 @@ def capacity(config):
     Configured dispatch rules use issue subjects as parallel lanes; other rules
     count separately by (rule, lane), even when their lane equals an issue.
     Empty lanes (serial rules) stop admission and release: their subject is unknown.
-    Protocol source: agent-autoloop v1.6.1 kernel/decide.ts enqueue and route.
+    Protocol source: docs/linux-vm.md「上游协议入口」.
     Lowering it keeps existing slots and queues new issues until occupancy drops.
     """
     value = config.get('max_active', DEFAULT_MAX_ACTIVE)
@@ -358,7 +358,7 @@ class Backend:
 
     def busy(self):
         # Include retries and unknown results, across every rule: a finished process is not enough.
-        # v1.6.1 kernel/decide.ts enqueue uses subject only for parallel rules;
+        # Protocol source: docs/linux-vm.md「上游协议入口」. Enqueue uses subjects for parallel rules;
         # serial rules have an empty lane. Never interpret that as idle.
         routes = {route for project in self.config.get('projects', [])
                   for route in project_rules(project).values()}
