@@ -14,7 +14,7 @@ bin/task-run plan --types /absolute/project/task-types.json --type project-type
 
 ## 固定套件测评入口
 
-`bin/task-run evaluate --settings SETTINGS --suite SUITE --model NAME [--baseline RESULT ...]`。模型设置、套件、基线与输出结构的校验以 [task-run](../bin/task-run) 为准。待测模型只登记在仓库外的测评设置 JSON 的 `models` 对象中；给它增加一个条目不改项目关卡策略、`high` 路径、可信执行方或评审腿登记。不同协议的模型服务由操作员已有的本机接口适配器提供下述文本协议，不把 CLI 调用拼到任务正文执行。
+`bin/task-run evaluate --settings SETTINGS --suite SUITE --model NAME [--baseline RESULT ...]`。模型设置、套件、基线与输出结构的校验以 [task-run](../bin/task-run) 为准。待测模型只登记在仓库外的测评设置 JSON 的 `models` 对象中；给它增加一个条目不改项目关卡策略、`high` 路径、可信执行方或评审腿登记。不同协议的模型服务由本机操作员已有的本机接口适配器提供下述文本协议，不把 CLI 调用拼到任务正文执行。
 
 设置文件与父目录的归属、权限要求只在 [task-run 的 model_setting](../bin/task-run) 定义。示例（占位值不是真实配置）：
 
@@ -31,7 +31,7 @@ bin/task-run plan --types /absolute/project/task-types.json --type project-type
 }
 ```
 
-凭证由操作员已有的本机凭证入口注入指定环境变量；不放设置示例、命令参数或产出里。任务不能自行开户、增权限、新建密钥或发生未经批准的费用。读取和调用不沿用进程的代理设置，不跟随跳转；只向本机设置选定的端点发请求。除本机回环接口外要求 HTTPS。
+凭证由本机操作员已有的本机凭证入口注入指定环境变量；不放设置示例、命令参数或产出里。任务不能自行开户、增权限、新建密钥或发生未经批准的费用。读取和调用不沿用进程的代理设置，不跟随跳转；只向本机设置选定的端点发请求。除本机回环接口外要求 HTTPS。
 
 文本接口契约：向完整 `endpoint` POST JSON，包含 `model`、套件中的 `temperature`、`max_tokens`，以及仅一条 `{role: "user", content: prompt}` 的 `messages`；凭证走 Bearer 请求头。返回 `choices`，只接受一条 `finish_reason: "stop"` 且 `message.content` 为字符串的回答；工具调用、截断、非文本和坏响应都算未完成。这个契约由本工具定义，不声称所有厂商接口都原生支持；不能满足时保留未验收项交汇总，不临时改套件或自动试别的接口。
 
@@ -45,6 +45,6 @@ bin/task-run plan --types /absolute/project/task-types.json --type project-type
 
 ## 合并后的接线与真单验收
 
-操作员更新运行中的执行方完整检出、同步工作流说明，并把中台固定执行提示中的“所有任务都开 PR”改为读取 [一个任务的走法](../workflow/CLAUDE.md#一个任务的走法) 和项目指定类型；原有可信任务单、恢复连接、回执和容量约束保留。不要把类型解释留在仍强制开 PR 的旧提示之后。其他 PR 评审接线仍由 [评审入口](review-handoff.md) 负责。该步骤涉及本机部署，本 PR 不操作 Mac 或评审机。
+本机操作员更新运行中的执行方完整检出、同步工作流说明，并把中台固定执行提示中的“所有任务都开 PR”改为读取 [一个任务的走法](../workflow/CLAUDE.md#一个任务的走法) 和项目指定类型；原有可信任务单、恢复连接、回执和容量约束保留。不要把类型解释留在仍强制开 PR 的旧提示之后。其他 PR 评审接线仍由 [评审入口](review-handoff.md) 负责。该步骤涉及本机部署，本 PR 不操作 Mac 或评审机。
 
-汇总按 [delegate](../workflow/skills/delegate/SKILL.md) 的相应类型模板写真单，用现有执行方家族的任务标签派出。正式运行前由业主选待测模型和批准费用，操作员准备其设置及已有凭证、固定套件和可读的同套件历史结果。汇总读取原任务交付的本轮结果，按类型定义验收；缺历史结果时先明确标记没有比较依据，不能把一次运行说成已完成跨模型比较。本 PR 的离线接口夹具不证明真供应商模型可用，也不代替首次部署的真单验收。
+汇总按 [delegate](../workflow/skills/delegate/SKILL.md) 的相应类型模板写真单，用现有执行方家族的任务标签派出。正式运行前由业主选待测模型和批准费用，本机操作员准备其设置及已有凭证、固定套件和可读的同套件历史结果。汇总读取原任务交付的本轮结果，按类型定义验收；缺历史结果时先明确标记没有比较依据，不能把一次运行说成已完成跨模型比较。本 PR 的离线接口夹具不证明真供应商模型可用，也不代替首次部署的真单验收。
