@@ -22,6 +22,7 @@ import time
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _family_availability
 import _leg_session
 import _review_ci
 from _review_dispatch import DispatchStopped, StopReason, dispatch
@@ -149,9 +150,8 @@ def report_failure(directory: Path, run_id: str, *, include_diagnostic: bool = T
         except OSError as exc:
             print(f"review-pr: could not preserve failure artifacts: {redact(str(exc))}", file=sys.stderr)
             destination = None
-    diagnostic = directory / "leg.stderr"
-    if include_diagnostic and diagnostic.is_file():
-        text = diagnostic.read_text(encoding="utf-8", errors="replace")
+    text = _leg_session.leg_diagnostic(directory)
+    if include_diagnostic and text:
         if destination is not None:
             text = text.replace(str(directory), str(destination))
         tail = "\n".join(redact(text).splitlines()[-40:])
@@ -694,6 +694,16 @@ def review_request(repository: str, number: int, builder_family: str) -> dict:
                       '--builder-family', builder_family, '--expected-head', head])
 
 
+def note_availability(result: dict, attempt_directory: Path) -> None:
+    # 派下一轮之前要知道哪家暂不可用：失败结果就地登记；登记失败不挡发布和交卷。
+    try:
+        _family_availability.learn(
+            _family_availability.default_directory(), result,
+            diagnostic=_leg_session.leg_diagnostic(attempt_directory))
+    except (ValueError, OSError) as exc:
+        print(f"review-pr: availability ledger not updated: {redact(str(exc))}", file=sys.stderr)
+
+
 def public_dispatch_report(report):
     legs = set(ADAPTER_IDENTITIES) | {'subcursor'}
     public = {}
@@ -708,6 +718,15 @@ def public_dispatch_report(report):
                       if type(value := plan.get(key)) is int and value >= 0}
     if plan.get('tier') in ('documentation', 'code', 'high'):
         public['plan']['tier'] = plan['tier']
+    # 暂不可用只报固定字段：值不合格式的整条不发，多余字段不跟着走。
+    # unavailable 是收尾仍暂不可用的快照；skipped_unavailable 是本轮因暂不可用没派的。
+    for key in ('unavailable', 'skipped_unavailable'):
+        public[key] = []
+        for item in report.get(key) or []:
+            projected = _family_availability.public_entry(item)
+            if projected is not None:
+                public[key].append(projected)
+        public[key].sort(key=lambda item: item['family'])
     if report.get('finalized') is True:
         public['finalized'] = True
     stopped = report.get('stopped')
@@ -863,6 +882,12 @@ def auto_dispatch(repository: str, number: int, builder_family: str, *,
         state = _leg_session.network_read(lambda: read_dispatch_state(repository, number, family))
         if expected_head and state["head"] != expected_head:
             raise DispatchStopped(StopReason.HEAD_CHANGED)
+        try:
+            state['unavailable'] = _family_availability.active(
+                _family_availability.default_directory(), now=_family_availability.utcnow())
+        except (ValueError, OSError) as exc:
+            # 读不清各家可用性就不派：公开记录只写固定停止原因。
+            raise DispatchStopped(StopReason.LEDGER_UNAVAILABLE) from exc
         return state
 
     try:
@@ -1041,6 +1066,7 @@ def main() -> int:
                         print(f"review-pr: {note}", file=sys.stderr)
                         continue
                     break
+                note_availability(result, attempt_directory)
                 model = publishable_model(result)
                 report = _leg_session.review_report(report_path)
                 identity = leg_identity(selected_leg, model)

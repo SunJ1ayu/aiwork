@@ -1,0 +1,9 @@
+#!/bin/sh
+"""exec" "$(/usr/bin/dirname "$(/bin/realpath "$0")")/_python" "$0" "$@"
+Show or write the family-availability ledger: only the fixed public fields."""
+import sys
+
+from _family_availability import main
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -60,6 +60,11 @@ Kimi 和 Linux MiMo 的快照内有 `aiwork-git-context.txt`，含可用的 Git 
 
 所有评审命令：`<tool> review TASK LOG REPO`。输出是主 agent 要核对的证据。
 
+派活可用性与花费的本机工具：
+
+- `bin/family-availability [show | mark --family 家族 [--expected-recovery 时间] | clear --family 家族]` — 各家族「暂不可用」的固定字段登记（family、state=暂不可用、since、expected_recovery），存在本机数据目录 `family-availability/`（登记表见 `bin/_aiwork_config.py` 的 `DATA_ENTRIES`）。派活前 `review-pr --auto` 和标签派活先读登记，派发决定时暂不可用的家族不派、不进抽选，公开派发记录的 `unavailable`（收尾仍暂不可用的登记，可能含派出去后才登记的）和 `skipped_unavailable`（派发决定时因为暂不可用被从抽选或备用顺序里拿掉、本轮没派的登记）都只报固定字段（见 [gate/README.md「评审分档与派发」](gate/README.md#评审分档与派发)）；单腿收尾按结果自动登记或清除。预计恢复时间只从我们的诊断文字里挨着「表示恢复」的说法解析，带时区的按时区换算，日志时间戳、裸日期、「N 天前」不算，解析不出写「未知」（`--expected-recovery` 缺省即「未知」）；到预计恢复时间（「未知」时按复查窗口）自动失效，下次派活前读到的只是仍有效的登记。`mark`/`clear` 是机器上接额度信息的登记入口，谁来调用属机器设置，不写死在代码里。登记内容只留本机，不进仓库。
+- `bin/task-cost [--session 会话记录] [--limit USD] [--cny-per-usd 汇率]` — 执行方跑单时看这一单对话到目前的花费、离任务单上限多远。只读 Claude Code 的会话记录；`CLAUDE_CODE_SESSION_ID` 或最新会话自动定位。「记账事件口径」和「消息合计」两个口径照实都列，不互相冒充；输出只写数字、口径和文件名，不写家目录、消息正文和任何私人内容。到上限怎么办业主没定过，工具只做到看得见。
+
 ## Tests (run for tooling changes)
 
 推送前启用仓内隐私钩子（在仓库根目录执行，每台机器设置一次）：

@@ -314,6 +314,14 @@ def snapshot_main(source: Path, directory: Path, main_sha: str) -> Path:
     return repo
 
 
+def leg_diagnostic(directory: Path) -> str:
+    """腿的诊断原文（leg.stderr）：只用于本机判断可恢复性，不进公开记录。"""
+    path = Path(directory) / "leg.stderr"
+    if not path.is_file():
+        return ""
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
 def run_leg_attempt(leg_name: str, family: str, task: Path, repo: Path, directory: Path,
                     env: dict[str, str], run_id: str, frozen_model: str | None, *,
                     bin_dir: Path, mode: str = "review",
