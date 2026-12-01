@@ -179,8 +179,11 @@ def learn(directory: Path, result: dict, *, diagnostic: str = '',
           now: datetime | None = None):
     """按腿的交卷结果登记：额度/限流记一家，交卷清一家，别的失败不动。"""
     now = now or utcnow()
-    family = result['family']
-    kind = result['failure_kind']
+    # 旧格式和替身的腿结果可能没有 family / failure_kind：认不出就不动登记。
+    family = result.get('family')
+    kind = result.get('failure_kind')
+    if not family or not kind:
+        return None
     if kind == 'none':
         clear(directory, family)
         return None
@@ -197,7 +200,8 @@ def main(argv=None) -> int:
     write = commands.add_parser('mark')
     write.add_argument('--family', required=True)
     write.add_argument('--expected-recovery', required=True,
-                       help=f'ISO（{DATE_FMT}）或「{UNKNOWN}」')
+                       # help 由 argparse 按 % 展开，日期格式里的 % 要写成 %%。
+                       help=f'ISO（{DATE_FMT.replace("%", "%%")}）或「{UNKNOWN}」')
     drop = commands.add_parser('clear')
     drop.add_argument('--family', required=True)
     args = parser.parse_args(argv)

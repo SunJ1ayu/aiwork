@@ -211,6 +211,16 @@ class LearnFromResults(unittest.TestCase):
             active = fa.active(directory, now=T0)
             self.assertEqual(active[0]['expected_recovery'], '未知')
 
+    def test_results_without_family_or_failure_kind_learn_nothing(self):
+        # 旧格式和替身的腿结果可能没有 family / failure_kind：不炸，也不写登记。
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            for result in ({'model': 'gpt-5.6'}, {'family': 'moonshot'},
+                           {'failure_kind': 'quota'}):
+                with self.subTest(result=result):
+                    self.assertIsNone(fa.learn(directory, result, now=T0))
+            self.assertEqual(fa.active(directory, now=T0), [])
+
 
 class CommandLine(unittest.TestCase):
     def run_cli(self, *argv, env):
@@ -244,6 +254,22 @@ class CommandLine(unittest.TestCase):
                                '--expected-recovery', '下周', env=env)
             self.assertNotEqual(bad.returncode, 0)
             self.assertEqual(json.loads(self.run_cli('show', env=env).stdout), [])
+
+    def test_every_cli_help_renders(self):
+        # argparse 用 % 展开 help；help 里写裸 %Y-%m-%d 会在渲染帮助（3.14 起连
+        # add_argument 都查）时炸，任何调用都出不来结果。
+        cases = [(BIN / 'family-availability', argv)
+                 for argv in (['--help'], ['show', '--help'], ['mark', '--help'],
+                              ['clear', '--help'])]
+        cases.append((BIN / 'task-cost', ['--help']))
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, AIWORK_DATA_DIR=tmp)
+            for script, argv in cases:
+                with self.subTest(script=script.name, argv=argv):
+                    done = subprocess.run([str(script), *argv], text=True,
+                                          capture_output=True, timeout=30, env=env)
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertTrue(done.stdout.strip())
 
 
 if __name__ == '__main__':
