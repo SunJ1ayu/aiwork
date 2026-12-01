@@ -238,22 +238,26 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable
                     Reason.CLOSED if row['issue']['state']!='open' else
                     Reason.LABEL_ABSENT if label not in present or e['event']!='labeled' else
                     Reason.UNTRUSTED if actor(e) not in trusted else
-                    Reason.UNROUTED if not label_route(row['project'], label) else
-                    Reason.FAMILY_UNAVAILABLE if label_family(label) in unavailable_by_family else None)
+                    Reason.UNROUTED if not label_route(row['project'], label) else None)
             if reason:
-                decision={'subject':name,'event_id':eid,'reason':reason}
-                if reason == Reason.FAMILY_UNAVAILABLE:
-                    decision['availability']=unavailable_by_family[label_family(label)]
-                decisions.append(decision)
+                decisions.append({'subject':name,'event_id':eid,'reason':reason})
             else:
-                kinds.setdefault(label_kind(label), []).append((e, key))
+                kinds.setdefault(label_kind(label), []).append((e, key, label))
         # Only trusted, present, routed labels can compete for the same dispatch.
+        # 冲突先于暂不可用：同一 issue 挂着互相冲突的派活标签时，不管哪个家族
+        # 暂不可用，都不派、照旧报冲突，不让另一个标签借机派出去。
         for group in kinds.values():
-            for e, key in group:
+            for e, key, label in group:
+                family=label_family(label)
                 reason=(Reason.CONFLICT if len(group) > 1 else
+                        Reason.FAMILY_UNAVAILABLE if family in unavailable_by_family else
                         Reason.STOPPED if name in stops or name in state['stopped'] else
                         Reason.SENT if key in state['sent'] else None)
-                if reason:decisions.append({'subject':name,'event_id':int(e['id']),'reason':reason})
+                if reason:
+                    decision={'subject':name,'event_id':int(e['id']),'reason':reason}
+                    if reason == Reason.FAMILY_UNAVAILABLE:
+                        decision['availability']=unavailable_by_family[family]
+                    decisions.append(decision)
                 else:candidates.append({'subject':name,'key':key,'event':e,'project':row['project'],'issue':row['issue']})
     candidates.sort(key=lambda c:(int(c['event']['id']),c['subject']))
     occupied=set(active) | set(busy)

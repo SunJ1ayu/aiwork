@@ -96,13 +96,11 @@ def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=
                 attempt['confirmed'] = attempt['family'] in state['reviewed_families']
                 if not attempt['confirmed']:
                     attempt['confirmation_reason'] = 'no complete review confirmed by gate'
-        # 「本轮因暂不可用跳过没派」：开跑前/补派时跳过的，加上收尾仍暂不可用、
-        # 且本轮没派出去的；派出去后才登记的不算跳过（派没派只看 attempts）。
-        dispatched = {attempt['family'] for attempt in attempts if attempt.get('family')}
-        skipped_out = dict(skipped)
-        for family, entry in unavailable_entries(state.get('unavailable')).items():
-            if family not in dispatched:
-                skipped_out[family] = entry
+        # 「本轮因暂不可用跳过没派」只含派发决定那一刻因为暂不可用、从抽选结果或
+        # 备用顺序里拿掉的家族：执行方、已交卷、不在候选里的都不进（派没派只看 attempts）。
+        # 到点失效的保留当时的登记；还在登记的用最新一份。
+        fresh = unavailable_entries(state.get('unavailable'))
+        skipped_out = {family: fresh.get(family, entry) for family, entry in skipped.items()}
         return deepcopy(dict(head=head, policy_sha=policy_sha, plan=plan,
                              draw=draw, initial=initial, reserve=reserve, attempts=outcomes,
                              finalized=bool(state.get('finalized')),

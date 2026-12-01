@@ -118,10 +118,19 @@ def _zh_direction_ok(text: str, match) -> bool:
                 or _ZH_CUE_AFTER.match(text[match.end():]))
 
 
+def _relative_instant(match, now: datetime):
+    """「N 单位后」换算成时刻；换算不了（时长溢出等）就跳过这条候选。"""
+    try:
+        return now + timedelta(seconds=_unit_seconds(match.group(2)) * int(match.group(1)))
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
 def parse_recovery(text, now: datetime) -> str | None:
     """从诊断原文里读出预计恢复时间；只认表示恢复的说法，读不出来就是「未知」，不猜。
 
     一句话里有多个候选时取最近的未来那个；都已过去同样按「未知」记。
+    换算不了的候选跳过，不让异常往外冒。
     """
     if not isinstance(text, str) or not text:
         return None
@@ -133,10 +142,14 @@ def parse_recovery(text, now: datetime) -> str | None:
         if moment is not None:
             candidates.append(moment)
     for match in EN_RELATIVE_RE.finditer(text):
-        candidates.append(now + timedelta(seconds=_unit_seconds(match.group(2)) * int(match.group(1))))
+        moment = _relative_instant(match, now)
+        if moment is not None:
+            candidates.append(moment)
     for match in ZH_RELATIVE_RE.finditer(text):
         if _zh_direction_ok(text, match):
-            candidates.append(now + timedelta(seconds=_unit_seconds(match.group(2)) * int(match.group(1))))
+            moment = _relative_instant(match, now)
+            if moment is not None:
+                candidates.append(moment)
     future = [moment for moment in candidates if moment > now]
     return iso(min(future)) if future else None
 
@@ -252,14 +265,21 @@ def clear(directory: Path, family: str) -> None:
 
 
 def active(directory: Path, *, now: datetime) -> list:
-    """仍在生效的登记，按固定字段投影；文件读不动就不放行（fail-closed）。"""
+    """仍在生效的登记，按固定字段投影；登记读不到就不放行（fail-closed）。
+
+    目录还不存在是「没有登记」（首次运行照常跑）；路径不是目录、读不动都往外抛，
+    让这一轮停下，不带病放行。
+    """
     directory = Path(directory)
-    if not directory.is_dir():
+    try:
+        with os.scandir(directory) as entries:
+            names = sorted(entry.name for entry in entries if entry.name.endswith('.json'))
+    except FileNotFoundError:
         return []
     live = []
-    for path in sorted(directory.glob('*.json')):
+    for name in names:
         try:
-            entry = _load(path)
+            entry = _load(directory / name)
         except FileNotFoundError:
             continue  # 并发 clear 删掉的条目当它已经不存在；读不动的仍然整轮不放行
         if not _lapsed(entry, now):

@@ -16,7 +16,7 @@ description: 一轮评审跑完以后，汇总各家结论、核实、定级，�
 
 ## 读什么
 
-- 当前 head 上各家的评审，以及 `review-pr --auto` 的本轮派发记录（位置见 README 的工具用法）；公开派发记录的内容定义见 `gate/README.md`「评审分档与派发」；公开来源不能确认的腿结果及原因照实标为未证实，不从报错文字推断；派发记录的 `unavailable`、`skipped_unavailable` 固定字段（family、state=暂不可用、since、expected_recovery）是「暂不可用」的唯一公开来源：`skipped_unavailable` 里的家族本轮因暂不可用跳过没派、不算没交卷；`unavailable` 是收尾时的登记快照，可能含派出去后才登记暂不可用的家族，那些按 `attempts` 算已派；派没派只看 `attempts`，派出去了没交卷的腿照旧记没交卷；
+- 当前 head 上各家的评审，以及 `review-pr --auto` 的本轮派发记录（位置见 README 的工具用法）；公开派发记录的内容定义见 `gate/README.md`「评审分档与派发」；公开来源不能确认的腿结果及原因照实标为未证实，不从报错文字推断；派发记录的 `unavailable`、`skipped_unavailable` 固定字段（family、state=暂不可用、since、expected_recovery）是「暂不可用」的唯一公开来源：`skipped_unavailable` 里的家族本轮因暂不可用被从抽选或备用顺序里拿掉、没派、不算没交卷（只含派发决定时因为暂不可用被拿掉的家族，执行方、已交卷、不在候选里的都不进）；`unavailable` 是收尾时的登记快照，可能含派出去后才登记暂不可用的家族，那些按 `attempts` 算已派；派没派只看 `attempts`，派出去了没交卷的腿照旧记没交卷；
 - PR 说明，内容要求见 REVIEW-RULES 第一节「PR 说明」；
 - 这个 PR 前几次汇总（发在 PR 上）；
 - 业主写下的有效决定，查阅和记录方式见 REVIEW-RULES 第二节第 1 条「待办与业主决定」。结论取决于业主没写下来的意图时，见 REVIEW-RULES 第三节第 1 条。
