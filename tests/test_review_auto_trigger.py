@@ -3,7 +3,9 @@
 一轮，执行方不交接、不自报家族。别人开的、草稿、CI 没绿的不派；同一 head 自动派
 只派一轮（退出 2 也算派过一轮），head 变了算新的一轮；一张读不到当前状态的不判
 不派、下次再看，不带走其余各张；评审标签触发照常能派，两种触发共用按 head 的去重
-记录。作者家族不靠自报：只用关卡从推送记录认定的排除清单。"""
+记录。作者家族不靠自报：只用关卡从推送记录认定的排除清单。开放 PR 列表走真实的
+分页读取（桩只换对 GitHub 的请求），超过一页的那张也派；列表项就能判掉的不读关卡
+状态；线程池按容量设上限；派前复查草稿。"""
 import base64
 import hashlib
 import importlib.machinery
@@ -15,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.parse
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -26,6 +29,13 @@ loader = importlib.machinery.SourceFileLoader('auto_trigger', str(ROOT / 'bin/re
 spec = importlib.util.spec_from_loader(loader.name, loader)
 worker = importlib.util.module_from_spec(spec)
 loader.exec_module(worker)
+
+# 真实的分页读取（bin/review-pr 的 github_items）：桩只替换它对 GitHub 的请求
+# 函数，不替换分页函数本身。
+pr_loader = importlib.machinery.SourceFileLoader('review_pr_paging', str(ROOT / 'bin/review-pr'))
+pr_spec = importlib.util.spec_from_loader(pr_loader.name, pr_loader)
+review_pr = importlib.util.module_from_spec(pr_spec)
+pr_loader.exec_module(review_pr)
 
 POLICY = {'owner': 'SunJ1ayu', 'builders': {'builder': 'openai', 'other': 'deepseek'},
           'modification_rounds': {'summary_account': 'SunJ1ayuBoT'}}
@@ -201,6 +211,105 @@ class ScanRounds(unittest.TestCase):
                                  author_line='✅ G4 作者:codex(openai)')}, [pr()])
         self.assertEqual(self.rounds, [1])
 
+    def test_list_fields_filter_before_the_gate_state_read(self):
+        # 谁开的、是不是草稿在列表项里已有：先按它们过滤，再读关卡状态——
+        # 判掉的那张不花一次状态读取。
+        reads = []
+        api = policy_api(states={1: gate_state('a' * 40), 2: gate_state('b' * 40),
+                                 3: gate_state('c' * 40)},
+                         pulls_list=[pr(1, author='outsider'), pr(2, draft=True), pr(3)])
+        inner = api['read_dispatch_state']
+
+        def counting(repository, number):
+            reads.append(number)
+            return inner(repository, number)
+
+        api['read_dispatch_state'] = counting
+        with patch('_aiwork_config.data_path', side_effect=lambda name: self.root / 'data' / name):
+            worker.auto_scan(self.settings_path, api=api, run_round=record_round(self.rounds))
+        self.assertEqual(self.rounds, [3])
+        self.assertEqual(reads, [3], '列表项就能判掉的不读关卡状态')
+
+    def test_thread_pool_is_capped_by_capacity(self):
+        # 线程池按容量（concurrency）设上限，不按候选数开线程。
+        self.settings_path.write_text(json.dumps(
+            {'checkout': str(self.root), 'programs': str(self.root),
+             'repository': 'example/repo', 'concurrency': 2}))
+        seen = {}
+
+        class RecordingPool:
+            def __init__(self, max_workers=None):
+                seen['max_workers'] = max_workers
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def map(self, function, items):
+                return [function(item) for item in items]
+
+        api = policy_api(states={1: gate_state('a' * 40), 2: gate_state('b' * 40),
+                                 3: gate_state('c' * 40)},
+                         pulls_list=[pr(1), pr(2), pr(3)])
+        with patch('_aiwork_config.data_path', side_effect=lambda name: self.root / 'data' / name), \
+             patch.object(worker, 'ThreadPoolExecutor', RecordingPool):
+            worker.auto_scan(self.settings_path, api=api, run_round=record_round(self.rounds))
+        self.assertEqual(sorted(self.rounds), [1, 2, 3])
+        self.assertEqual(seen['max_workers'], 2, '线程池按容量设上限')
+
+
+class PaginationScan(unittest.TestCase):
+    """真实分页读取 + 扫描入口的组合：桩只替换对 GitHub 的请求，不替换分页
+    函数本身。查询条件和分页参数按原意送到 GitHub（只要开放的、每页 100、
+    一页一页读到底）；开放 PR 超过一页时，第一页之后的那张也会被派。"""
+
+    def setUp(self):
+        self.keep = tempfile.TemporaryDirectory()
+        self.addCleanup(self.keep.cleanup)
+        self.root = Path(self.keep.name)
+        self.settings_path = self.root / 'settings.json'
+        self.settings_path.write_text(json.dumps(
+            {'checkout': str(self.root), 'programs': str(self.root),
+             'repository': 'example/repo'}))
+
+    def test_open_prs_beyond_the_first_page_also_get_dispatched(self):
+        total = 101
+        requested = []
+        real_github = review_pr.github
+
+        def stub_github(token, endpoint, payload=None, *, raw=False,
+                        timeout=None, method='POST', retry_reads=True):
+            # 只换对 GitHub 的请求：按 per_page/page 切页，语义照 GitHub 列表。
+            requested.append(endpoint)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(endpoint).query)
+            per_page = int(query.get('per_page', ['30'])[0])
+            page = int(query.get('page', ['1'])[0])
+            items = [{'number': number, 'user': {'login': 'builder'}, 'draft': False}
+                     for number in range(1, total + 1)]
+            return json.dumps(items[(page - 1) * per_page:page * per_page])
+
+        self.addCleanup(setattr, review_pr, 'github', real_github)
+        review_pr.github = stub_github
+        states = {number: gate_state('a' * 40) for number in range(1, total + 1)}
+        api = policy_api(states=states, extra={'github_items': review_pr.github_items})
+        rounds = []
+        with patch('_aiwork_config.data_path', side_effect=lambda name: self.root / 'data' / name):
+            worker.auto_scan(self.settings_path, api=api, run_round=record_round(rounds))
+        self.assertIn(101, rounds, '超过一页时，第一页之后的那张也会被派')
+        self.assertEqual(sorted(rounds), list(range(1, total + 1)))
+        self.assertTrue(requested, '扫描读了开放 PR 列表')
+        pages = set()
+        for endpoint in requested:
+            self.assertEqual(endpoint.count('?'), 1,
+                             '查询条件和分页参数拼成同一个查询串')
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(endpoint).query)
+            self.assertEqual(query.get('state'), ['open'], '只要开放的')
+            self.assertEqual(query.get('per_page'), ['100'], '每页 100')
+            pages.add(query.get('page', ['1'])[0])
+        self.assertEqual(pages, {'1', '2'}, '一页一页读到底')
+
 
 class AttemptChecks(unittest.TestCase):
     """开跑前的核对和派发命令：作者家族只用关卡认定的（#245 第 2 条），
@@ -211,13 +320,14 @@ class AttemptChecks(unittest.TestCase):
                 'repository': 'example/repo'}
 
     def run_attempt(self, root, control, explicit, head, returncode=0, author='builder',
-                    excluded=None, state_head=None):
+                    excluded=None, state_head=None, draft=False):
         directory = root / 'attempt'
         directory.mkdir(exist_ok=True)
         calls = []
         state = gate_state(head if state_head is None else state_head, excluded=excluded)
         api = policy_api({'pr_state': lambda token, number, repository: (
-                              {'head': {'sha': head}, 'user': {'login': author}}),
+                              {'head': {'sha': head}, 'user': {'login': author},
+                               'draft': draft}),
                           'redact': lambda text: text},
                          states={1: state})
         with patch.dict(os.environ), \
@@ -279,6 +389,18 @@ class AttemptChecks(unittest.TestCase):
                 self.attempt_must_not_dispatch(root, control, gate_state('a' * 40, green=False))
             with self.assertRaises(ValueError):
                 self.attempt_must_not_dispatch(root, control, gate_state('b' * 40))
+
+    def test_preflight_rechecks_draft_before_an_auto_round(self):
+        # 派前复查草稿：扫描后被转成草稿的自动轮不派正式评审，下次扫描再看；
+        # 可信账号贴评审标签是明确要求，草稿也照派。
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            control = root / 'control'
+            control.mkdir()
+            calls = self.run_attempt(root, control, False, 'a' * 40, draft=True)
+            self.assertEqual(calls, [], '自动轮派前复查：现在是草稿就不派')
+            calls = self.run_attempt(root, control, True, 'a' * 40, draft=True)
+            self.assertEqual(len(calls), 1, '评审标签明确要求评审的照派')
 
     def test_auto_rounds_only_once_per_head_while_the_label_can_still_redispatch(self):
         # 自动轮和评审标签共用同一份按 head 的记录：自动派只派一轮（含退出 2）；
