@@ -119,6 +119,193 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(records[0]['attempts'], [])
                 self.assertEqual(records[-1], result)
 
+    def test_unavailable_families_never_start_and_stay_out_of_the_draw(self):
+        entry = {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=2, order=['a', 'b', 'c', 'd'])
+        state['unavailable'] = [entry]
+        families = {'a': 'deepseek', 'b': 'moonshot', 'c': 'xiaomi', 'd': 'openai'}
+        calls = []
+        frames = iter([(False, False, 1), (True, True, 0)])
+        lock = threading.Lock()
+
+        def run(leg, model, head):
+            with lock:
+                calls.append(leg)
+                state['pass_families'].append(families[leg])
+                state['reviewed_families'].append(families[leg])
+                floor, goal, missing = next(frames)
+                result_frame(state, state['pass_families'], state['reviewed_families'],
+                             floor, goal, missing)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(report['draw'], ['a', 'c'])
+        self.assertEqual(report['initial'], ['a', 'c'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a', 'c'])
+        self.assertNotIn('b', calls)
+        self.assertEqual(report['unavailable'], [entry])
+
+    def test_availability_learned_mid_round_blocks_the_next_dispatch(self):
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            if leg == 'a':
+                state['unavailable'] = [entry]
+                return {'ok': False, 'reason': 'reported failure'}
+            result_frame(state, ['b'], ['b'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['draw'], ['a', 'b'])
+        self.assertEqual(report['reserve'], ['b'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+
+    def test_dispatched_family_marked_unavailable_is_not_a_skipped_family(self):
+        # 额度失败的那条腿已经派出去了：unavailable 是收尾快照，
+        # 「本轮因暂不可用跳过没派」不能把它算进去；派没派只看 attempts。
+        entry = {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            state['unavailable'] = [entry]
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+        self.assertEqual(report['skipped_unavailable'], [])
+
+    def test_draw_skip_is_recorded_even_when_the_entry_lapses_before_the_report(self):
+        # 开跑前就跳过的事实不随登记到点失效而消失：否则汇总看不到本轮跳过谁。
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        state['unavailable'] = [entry]
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            state['unavailable'] = []  # 登记到点失效：收尾快照里已经没有这家
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['draw'], ['a'])
+        self.assertEqual(report['skipped_unavailable'], [entry])
+        self.assertEqual(report['unavailable'], [])
+
+    def test_reserve_skip_after_mid_round_availability_is_recorded(self):
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            state['unavailable'] = [entry]
+            return {'ok': False, 'reason': 'reported failure'}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['reserve'], ['b'])
+        self.assertEqual(report['skipped_unavailable'], [entry])
+        self.assertEqual(report['unavailable'], [entry])
+
+    def test_builder_family_in_ledger_is_not_a_skipped_family(self):
+        # 执行方家族本来就不进抽选结果和备用顺序，登记里有它也不算
+        # 「因暂不可用跳过」：没因为暂不可用拿掉过它。
+        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        state['unavailable'] = [entry]
+        families = {'a': 'deepseek', 'b': 'moonshot'}
+
+        def run(leg, model, head):
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'xiaomi')
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+        self.assertEqual(report['skipped_unavailable'], [])
+
+    def test_reviewed_family_in_ledger_is_not_a_skipped_family(self):
+        # 本 head 已交卷的家族不进抽选结果和备用顺序，登记里有它也不算跳过。
+        entry = {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        state['unavailable'] = [entry]
+        state['reviewed_families'] = ['moonshot']
+        families = {'a': 'deepseek', 'b': 'moonshot'}
+
+        def run(leg, model, head):
+            result_frame(state, ['deepseek'], ['moonshot', 'deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+        self.assertEqual(report['skipped_unavailable'], [])
+
+    def test_non_candidate_family_in_ledger_is_not_a_skipped_family(self):
+        # 根本不在候选里的家族，登记里有它也不算「本轮因暂不可用跳过」。
+        entry = {'family': 'google', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                 'expected_recovery': '未知'}
+        state = view(target=1, order=['a', 'b'])
+        state['unavailable'] = [entry]
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+
+        def run(leg, model, head):
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['unavailable'], [entry])
+        self.assertEqual(report['skipped_unavailable'], [])
+
+    def test_only_the_family_taken_out_by_unavailability_is_a_skipped_family(self):
+        # 只列本来会进抽选结果或备用顺序、因为暂不可用被拿掉的家族；
+        # 登记里的执行方、已交卷、不是候选的都不进。
+        genuine = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                   'expected_recovery': '未知'}
+        noise = [{'family': 'openai', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                  'expected_recovery': '未知'},
+                 {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                  'expected_recovery': '未知'},
+                 {'family': 'google', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                  'expected_recovery': '未知'}]
+        state = view(target=1, order=['a', 'b'])
+        state['unavailable'] = [genuine] + noise
+        state['reviewed_families'] = ['moonshot']
+        families = {'a': 'deepseek', 'b': 'xiaomi'}
+
+        def run(leg, model, head):
+            result_frame(state, ['deepseek'], ['moonshot', 'deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+        self.assertEqual(report['draw'], ['a'])
+        self.assertEqual(report['skipped_unavailable'], [genuine])
+
     def test_public_record_failure_stops_before_starting_any_model(self):
         from unittest.mock import Mock
         run = Mock()

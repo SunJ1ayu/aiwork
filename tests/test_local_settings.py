@@ -39,7 +39,8 @@ class BuilderRegistryTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.bin = self.root / 'bin'
         self.bin.mkdir()
-        for name in ('_aiwork_config.py', '_label_dispatch.py', '_programs.sh'):
+        for name in ('_aiwork_config.py', '_family_availability.py', '_label_dispatch.py',
+                     '_programs.sh'):
             shutil.copy2(ROOT / 'bin' / name, self.bin / name)
         self.policy = self.root / '.aiwork/policy.json'
         self.policy.parent.mkdir()

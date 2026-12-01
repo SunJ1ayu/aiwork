@@ -18,6 +18,8 @@ SUITES=(
   "review-handoff|python3|$ROOT/tests/test_review_handoff.py"
   "review-label-trigger|python3|$ROOT/tests/test_review_label_trigger.py"
   "label-dispatch|python3|$ROOT/tests/test_label_dispatch.py"
+  "family-availability|python3|$ROOT/tests/test_family_availability.py"
+  "task-cost|python3|$ROOT/tests/test_task_cost.py"
   "privacy-check|python3|$ROOT/tests/test_privacy_check.py"
   "machine-bits|python3|$ROOT/tests/test_machine_bits.py"
   "vm-isolation|python3|$ROOT/tests/test_vm_isolation.py"

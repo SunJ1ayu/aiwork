@@ -15,6 +15,7 @@ from typing import NamedTuple
 import urllib.parse
 import urllib.request
 
+import _family_availability
 from _aiwork_config import builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
@@ -90,6 +91,7 @@ class Reason:
     LABEL_ABSENT = 'label_absent'
     UNTRUSTED = 'untrusted_actor'
     UNROUTED = 'builder_route_missing'
+    FAMILY_UNAVAILABLE = 'family_unavailable'
     CONFLICT = 'conflicting_dispatch_labels'
     STOPPED = 'owner_stopped'
     SENT = 'already_dispatched'
@@ -173,14 +175,21 @@ def label_kind(label):
     return base if base in LABELS and (len(parts) == 2 or parts[2]) else None
 
 
+def label_family(label):
+    parts = label.split(':', 2)
+    return parts[2] if len(parts) == 3 and parts[2] else None
+
+
 def relevant(row):
     return sorted((e for e in row['events'] if e.get('event') in ('labeled','unlabeled')
                    and label_kind((e.get('label') or {}).get('name', ''))),key=lambda e:int(e['id']))
 
 
-def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE):
+def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable=()):
     capacity({'max_active': max_active})
     state=upgraded(original)
+    # 派活之前先弄清各家可用性：暂不可用的家不派，只挂固定字段。
+    unavailable_by_family={f: e for e in unavailable if (f := _family_availability.entry_family(e))}
     decisions=[]
     blocked=set()
     active=state.get('active')
@@ -233,14 +242,22 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE):
             if reason:
                 decisions.append({'subject':name,'event_id':eid,'reason':reason})
             else:
-                kinds.setdefault(label_kind(label), []).append((e, key))
+                kinds.setdefault(label_kind(label), []).append((e, key, label))
         # Only trusted, present, routed labels can compete for the same dispatch.
+        # 冲突先于暂不可用：同一 issue 挂着互相冲突的派活标签时，不管哪个家族
+        # 暂不可用，都不派、照旧报冲突，不让另一个标签借机派出去。
         for group in kinds.values():
-            for e, key in group:
+            for e, key, label in group:
+                family=label_family(label)
                 reason=(Reason.CONFLICT if len(group) > 1 else
+                        Reason.FAMILY_UNAVAILABLE if family in unavailable_by_family else
                         Reason.STOPPED if name in stops or name in state['stopped'] else
                         Reason.SENT if key in state['sent'] else None)
-                if reason:decisions.append({'subject':name,'event_id':int(e['id']),'reason':reason})
+                if reason:
+                    decision={'subject':name,'event_id':int(e['id']),'reason':reason}
+                    if reason == Reason.FAMILY_UNAVAILABLE:
+                        decision['availability']=unavailable_by_family[family]
+                    decisions.append(decision)
                 else:candidates.append({'subject':name,'key':key,'event':e,'project':row['project'],'issue':row['issue']})
     candidates.sort(key=lambda c:(int(c['event']['id']),c['subject']))
     occupied=set(active) | set(busy)
@@ -446,7 +463,12 @@ def poll(config,folder,preview=False,backend=None):
             'action':e['event'],'label':e['label']['name'],
             'trusted':actor(e) in trusted_accounts(r['project'])} for r in rows for e in relevant(r)]
         record['stage']='admission'
-        result=plan(rows,state,backend.busy(),stops,limit)
+        # 登记读不动就整轮失败收场（fail-closed）：不派新活、不做新的派发决定。
+        # 注意 pending 补投在这之前已跑完：那是上一轮已定投递的收尾，不是新派活；
+        # 登记读取要不要挪到补投之前，另行记待办，这里只把现状说准。
+        unavailable=_family_availability.active(_family_availability.default_directory(),
+                                                now=_family_availability.utcnow())
+        result=plan(rows,state,backend.busy(),stops,limit,unavailable=unavailable)
         if had_pending:
             result['candidate']=None
             for decision in result['decisions']:

@@ -4,6 +4,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
@@ -105,6 +106,150 @@ class Notice(unittest.TestCase):
                 self.assertEqual(public['stopped'], reason.value)
                 self.assertEqual(public['stop_reason'], reason.description)
                 self.assertNotIn('confirmed', public['attempts'][0])
+
+    def test_public_record_carries_availability_fixed_fields_only(self):
+        private = '/srv/fixture-user/review-failures/demo on fixture-host token: invalid'
+        report = {'head': 'a'*40,
+                  'unavailable': [
+                      {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
+                       'expected_recovery': '未知'},
+                      {'family': 'cursor', 'state': '暂不可用', 'since': '2026-11-24T00:00:00Z',
+                       'expected_recovery': '2026-12-01T00:00:00Z'},
+                      {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                       'expected_recovery': '未知', 'reason': private},
+                      {'family': 'xiaomi', 'state': '暂不可用', 'since': private,
+                       'expected_recovery': '未知'},
+                      {'family': private, 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                       'expected_recovery': '未知'},
+                      {'family': 'openai', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+                       'expected_recovery': 'unknown'},
+                  ]}
+        with patch.object(publisher, 'review_token', return_value='token'), \
+             patch.object(publisher._leg_session, 'run'), \
+             patch.object(publisher, 'github', return_value={'id': 123}) as api:
+            publisher.publish_dispatch_record('example/repo', 1, report)
+            publisher.publish_dispatch_failure('example/repo', 1, 'a'*40, ['subkimi'], report)
+        for call in api.call_args_list:
+            body = call.args[2]['body']
+            for value in ('fixture-user', 'fixture-host', '/srv/', 'token: invalid'):
+                self.assertNotIn(value, body)
+            public = json.loads(body.split('```json\n')[1].split('\n```')[0])
+            self.assertEqual([item['family'] for item in public['unavailable']],
+                             ['cursor', 'deepseek', 'moonshot'])
+            for item in public['unavailable']:
+                self.assertEqual(set(item), {'family', 'state', 'since', 'expected_recovery'})
+                self.assertEqual(item['state'], '暂不可用')
+            dirty = next(x for x in public['unavailable'] if x['family'] == 'deepseek')
+            self.assertNotIn('reason', dirty)
+
+    def test_public_record_defaults_to_an_empty_availability_list(self):
+        self.assertEqual(publisher.public_dispatch_report({'head': 'a'*40})['unavailable'], [])
+        dirty = {'family': '/srv/fixture-user', 'state': '暂不可用',
+                 'since': '2026-11-30T00:00:00Z', 'expected_recovery': '未知'}
+        self.assertEqual(publisher.public_dispatch_report({'unavailable': [dirty]})['unavailable'], [])
+
+    def test_skipped_unavailable_gets_the_same_public_projection_as_unavailable(self):
+        private = '/srv/fixture-user/review-failures/demo on fixture-host token: invalid'
+        entries = [
+            {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
+             'expected_recovery': '未知'},
+            {'family': 'cursor', 'state': '暂不可用', 'since': '2026-11-24T00:00:00Z',
+             'expected_recovery': '2026-12-01T00:00:00Z'},
+            {'family': 'deepseek', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+             'expected_recovery': '未知', 'reason': private},
+            {'family': 'xiaomi', 'state': '暂不可用', 'since': private,
+             'expected_recovery': '未知'},
+            {'family': private, 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+             'expected_recovery': '未知'},
+            {'family': 'openai', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+             'expected_recovery': 'unknown'},
+        ]
+        report = {'head': 'a'*40, 'unavailable': list(entries), 'skipped_unavailable': list(entries)}
+        with patch.object(publisher, 'review_token', return_value='token'), \
+             patch.object(publisher._leg_session, 'run'), \
+             patch.object(publisher, 'github', return_value={'id': 123}) as api:
+            publisher.publish_dispatch_record('example/repo', 1, report)
+        body = api.call_args.args[2]['body']
+        for value in ('fixture-user', 'fixture-host', '/srv/', 'token: invalid'):
+            self.assertNotIn(value, body)
+        public = json.loads(body.split('```json\n')[1].split('\n```')[0])
+        for key in ('unavailable', 'skipped_unavailable'):
+            self.assertEqual([item['family'] for item in public[key]],
+                             ['cursor', 'deepseek', 'moonshot'])
+            for item in public[key]:
+                self.assertEqual(set(item), {'family', 'state', 'since', 'expected_recovery'})
+                self.assertEqual(item['state'], '暂不可用')
+
+    def test_public_record_defaults_skipped_unavailable_to_an_empty_list(self):
+        self.assertEqual(publisher.public_dispatch_report({'head': 'a'*40})['skipped_unavailable'], [])
+        dirty = {'family': '/srv/fixture-user', 'state': '暂不可用',
+                 'since': '2026-11-30T00:00:00Z', 'expected_recovery': '未知'}
+        self.assertEqual(publisher.public_dispatch_report(
+            {'skipped_unavailable': [dirty]})['skipped_unavailable'], [])
+
+    def test_auto_dispatch_attaches_availability_to_the_dispatch_state(self):
+        entry = {'family': 'moonshot', 'state': '暂不可用', 'since': '2026-11-26T00:00:00Z',
+                 'expected_recovery': '未知'}
+        seen = {}
+
+        def driver(read_state, identify, run, builder_family, record=None, **kwargs):
+            seen['state'] = read_state('xiaomi')
+            return {'head': 'a'*40, 'attempts': [], 'finalized': True, 'target_met': True,
+                    'reviewed_families': [], 'minimum_met': True}
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(publisher, 'data_path', return_value=Path(directory)), \
+                patch.object(publisher, 'read_dispatch_state',
+                             return_value={'head': 'a'*40, 'missing_target': 1}), \
+                patch.object(publisher._leg_session, 'network_read', side_effect=lambda fn: fn()), \
+                patch.object(publisher._family_availability, 'default_directory',
+                             return_value=Path(directory)), \
+                patch.object(publisher._family_availability, 'active', return_value=[entry]), \
+                patch.object(publisher, 'dispatch', side_effect=driver):
+            self.assertEqual(publisher.auto_dispatch('fixture/project', 12, 'xiaomi'), 0)
+        self.assertEqual(seen['state']['unavailable'], [entry])
+
+    def test_unreadable_availability_ledger_stops_the_round_with_a_fixed_reason(self):
+        from _review_dispatch import DispatchStopped, StopReason
+        seen = {}
+
+        def driver(read_state, identify, run, builder_family, record=None, **kwargs):
+            with self.assertRaises(DispatchStopped) as caught:
+                read_state('xiaomi')
+            seen['reason'] = caught.exception.reason
+            return {'head': 'a'*40, 'attempts': [], 'finalized': True, 'target_met': True,
+                    'reviewed_families': [], 'minimum_met': True}
+
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(publisher, 'data_path', return_value=Path(directory)), \
+                patch.object(publisher, 'read_dispatch_state',
+                             return_value={'head': 'a'*40, 'missing_target': 1}), \
+                patch.object(publisher._leg_session, 'network_read', side_effect=lambda fn: fn()), \
+                patch.object(publisher._family_availability, 'default_directory',
+                             return_value=Path(directory)), \
+                patch.object(publisher._family_availability, 'active',
+                             side_effect=ValueError('corrupt ledger detail')), \
+                patch.object(publisher, 'dispatch', side_effect=driver):
+            publisher.auto_dispatch('fixture/project', 12, 'xiaomi')
+        self.assertEqual(seen['reason'], StopReason.LEDGER_UNAVAILABLE.value)
+        self.assertEqual(StopReason.LEDGER_UNAVAILABLE.value, 'ledger_unavailable')
+        self.assertNotIn('corrupt', StopReason.LEDGER_UNAVAILABLE.description)
+
+    def test_leg_outcome_updates_the_family_availability_ledger(self):
+        result = {'family': 'moonshot', 'failure_kind': 'quota'}
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, 'leg.stderr').write_text('429; resets in 4 days', encoding='utf-8')
+            with patch.object(publisher._family_availability, 'default_directory',
+                              return_value=Path(directory)), \
+                 patch.object(publisher._family_availability, 'learn') as learn:
+                publisher.note_availability(result, Path(directory))
+            self.assertEqual(learn.call_args.args[0], Path(directory))
+            self.assertEqual(learn.call_args.args[1], result)
+            self.assertEqual(learn.call_args.kwargs['diagnostic'], '429; resets in 4 days')
+        # 登记失败不挡发布，也不把报错原文带出去。
+        with patch.object(publisher._family_availability, 'learn',
+                          side_effect=ValueError('corrupt ledger detail')):
+            publisher.note_availability(result, Path('/nonexistent-dir-for-tests'))
 
     def test_dispatch_producers_use_the_shared_stop_definition(self):
         from _review_dispatch import dispatch, DispatchStopped, StopReason
