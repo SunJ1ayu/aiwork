@@ -18,6 +18,7 @@ class StopReason(str, Enum):
     HEAD_CHANGED = ('head_changed', 'PR 提交已变化')
     POLICY_CHANGED = ('policy_changed', '项目策略已变化')
     STATE_UNAVAILABLE = ('state_unavailable', '无法确认当前关卡状态')
+    LEDGER_UNAVAILABLE = ('ledger_unavailable', '无法确认各家可用性')
     DISPATCH_ERROR = ('dispatch_error', '派发流程中止，状态待核实')
 
 
@@ -26,6 +27,12 @@ class DispatchStopped(ValueError):
     def __init__(self, reason):
         self.reason = StopReason(reason).value
         super().__init__(self.reason)
+
+
+def unavailable_families(entries):
+    """暂不可用的家族名；固定字段登记由 review-pr 做公开投影，这里只决定不派。"""
+    return {entry['family'] for entry in entries or []
+            if isinstance(entry, dict) and isinstance(entry.get('family'), str) and entry['family']}
 
 
 def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=None):
@@ -44,13 +51,15 @@ def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=
         raise ValueError('project default-branch policy has no review_dispatch candidates')
     attempts, candidates = [], []
     families = set(state['excluded']) | {builder_family} | set(state['reviewed_families'])
+    unavailable = unavailable_families(state.get('unavailable'))
     for leg in plan['order']:
         try:
             family, model = identify(leg)
         except (ValueError, OSError) as exc:
             attempts.append(dict(leg=leg, ok=False, reason=str(exc)))
             continue
-        if family in families:
+        # 派活之前先弄清各家可用性：暂不可用的家不派、不进抽选记录，跳过即可。
+        if family in families or family in unavailable:
             continue
         families.add(family)
         candidates.append((leg, family, model))
@@ -79,6 +88,7 @@ def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=
         return deepcopy(dict(head=head, policy_sha=policy_sha, plan=plan,
                              draw=draw, initial=initial, reserve=reserve, attempts=outcomes,
                              finalized=bool(state.get('finalized')),
+                             unavailable=state.get('unavailable') or [],
                              **{key: state[key] for key in ('reviewed_families', 'pass_families',
                                 'minimum_met', 'target_met', 'missing_target', 'next_step', 'gate')}))
 
@@ -100,7 +110,9 @@ def dispatch(read_state, identify, run, builder_family, *, shuffle=None, record=
             available = max(0, state['missing_target'] - pending)
             while available and candidates:
                 leg, family, model = candidates.pop(0)
-                if family in state['excluded'] or family in state['reviewed_families']:
+                # 补派是又一次派活决定：中途登记进来的暂不可用家族同样不启动。
+                if (family in state['excluded'] or family in state['reviewed_families']
+                        or family in unavailable_families(state.get('unavailable'))):
                     continue
                 attempt = dict(leg=leg, family=family, status='running')
                 attempts.append(attempt)

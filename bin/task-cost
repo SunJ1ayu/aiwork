@@ -1,0 +1,168 @@
+#!/bin/sh
+"""exec" "$(/usr/bin/dirname "$(/bin/realpath "$0")")/_python" "$0" "$@"
+Show what one task's conversation has cost so far and how far it is from the card's limit.
+
+Reads Claude Code session transcripts only (the only harness on this machine).
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+
+
+def _tokens(usage):
+    return {
+        'input_tokens': int(usage.get('input_tokens') or 0),
+        'output_tokens': int(usage.get('output_tokens') or 0),
+        'cache_read_input_tokens': int(usage.get('cache_read_input_tokens') or 0),
+        'cache_creation_input_tokens': int(usage.get('cache_creation_input_tokens') or 0),
+    }
+
+
+def read_session(path):
+    """账有两个口径：记账事件的累计估算，和按消息去重后的用量合计。
+
+    同一条消息会流式写多条 usage 快照，只算每个 message.id 的最后一条；
+    两个口径不一致时照实都报，不拿其中一个冒充另一个。
+    """
+    path = Path(path)
+    session_id = None
+    cost_state = None
+    cost_events = 0
+    cost_line = -1
+    messages = {}
+    for number, line in enumerate(path.read_text(encoding='utf-8').splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if session_id is None and isinstance(record.get('sessionId'), str):
+            session_id = record['sessionId']
+        kind = record.get('type')
+        if kind == 'cost-state':
+            cost_events += 1
+            cost_state = record
+            cost_line = number
+            continue
+        if kind != 'assistant':
+            continue
+        message = record.get('message')
+        usage = message.get('usage') if isinstance(message, dict) else None
+        if not isinstance(usage, dict):
+            continue
+        message_id = message.get('id')
+        if not isinstance(message_id, str) or not message_id:
+            continue
+        messages[message_id] = {'usage': _tokens(usage), 'line': number}
+    totals = {'input_tokens': 0, 'output_tokens': 0,
+              'cache_read_input_tokens': 0, 'cache_creation_input_tokens': 0}
+    after = 0
+    for message in messages.values():
+        for key, value in message['usage'].items():
+            totals[key] += value
+        # 没有记账事件就没有「记账之后」；这不算未计入。
+        if cost_state is not None and message['line'] > cost_line:
+            after += 1
+    models = {}
+    cost_usd = None
+    has_unknown = None
+    if cost_state is not None:
+        raw = cost_state.get('modelUsage') or {}
+        for name in sorted(raw):
+            entry = raw.get(name) or {}
+            models[name] = {
+                'cost_usd': entry.get('costUSD'),
+                'input_tokens': int(entry.get('inputTokens') or 0),
+                'output_tokens': int(entry.get('outputTokens') or 0),
+                'cache_read_input_tokens': int(entry.get('cacheReadInputTokens') or 0),
+                'thinking_tokens': int(entry.get('thinkingTokens') or 0),
+            }
+        cost_usd = cost_state.get('totalCostUSD')
+        has_unknown = cost_state.get('hasUnknownModelCost')
+    return {'session_id': session_id, 'file': path.name,
+            'message_count': len(messages), 'messages_after_cost': after,
+            'cost_events': cost_events, 'cost_usd': cost_usd,
+            'has_unknown_model_cost': has_unknown,
+            'models': models, 'message_tokens': totals}
+
+
+def find_session(projects_root, *, session_id=None, explicit=None):
+    if explicit is not None:
+        path = Path(explicit)
+        if not path.is_file():
+            raise FileNotFoundError(f'会话记录不存在：{path}')
+        return path
+    root = Path(projects_root)
+    if session_id:
+        matches = sorted(root.glob(f'**/{session_id}.jsonl'))
+        if matches:
+            return matches[-1]
+        raise FileNotFoundError(f'找不到会话 {session_id} 的记录')
+    transcripts = sorted((item for item in root.glob('**/*.jsonl') if item.is_file()),
+                         key=lambda item: item.stat().st_mtime)
+    if not transcripts:
+        raise FileNotFoundError(f'{root} 下没有会话记录')
+    return transcripts[-1]
+
+
+def format_report(data, *, limit=None, cny_per_usd=None):
+    """报告只写数字、口径和文件名：不写家目录、消息正文和任何私人内容。"""
+    lines = [f"会话 {data['session_id'] or '未知'} · 文件 {data['file']}"]
+    headline = f"消息 {data['message_count']} 条 · 记账事件 {data['cost_events']} 次"
+    if data['cost_usd'] is not None and data['messages_after_cost']:
+        headline += f" · 此后新增 {data['messages_after_cost']} 条未计入"
+    lines.append(headline)
+    if data['cost_usd'] is None:
+        lines.append('估算花费：尚无记账事件，只有用量合计')
+    else:
+        lines.append(f"估算花费 ${data['cost_usd']:.6f} USD（记账事件口径）")
+        for name, entry in data['models'].items():
+            lines.append(f"模型 {name}：${entry['cost_usd']:.6f} USD · "
+                         f"输入 {entry['input_tokens']:,} · 输出 {entry['output_tokens']:,} · "
+                         f"缓存读 {entry['cache_read_input_tokens']:,}（记账事件口径）")
+    tokens = data['message_tokens']
+    lines.append(f"消息合计 tokens：输入 {tokens['input_tokens']:,} · "
+                 f"输出 {tokens['output_tokens']:,} · 缓存读 {tokens['cache_read_input_tokens']:,} · "
+                 f"缓存写 {tokens['cache_creation_input_tokens']:,}")
+    if limit is not None:
+        if data['cost_usd'] is None:
+            lines.append(f'上限 ${limit:.6f} USD：无法比较（没有估算）')
+        else:
+            gap = limit - data['cost_usd']
+            word, value = ('还差', gap) if gap >= 0 else ('已超', -gap)
+            lines.append(f'上限 ${limit:.6f} USD：{word} ${value:.6f} USD')
+            if cny_per_usd is not None:
+                lines.append(f'折合人民币（汇率 {cny_per_usd:g}）：花费约 '
+                             f'{data["cost_usd"] * cny_per_usd:.2f} 元，上限 {limit * cny_per_usd:.2f} 元，'
+                             f'{word} {abs(gap) * cny_per_usd:.2f} 元')
+    if data['has_unknown_model_cost']:
+        lines.append('注意：含价目未知的模型（hasUnknownModelCost），以上是估算，扣费以供应商后台为准。')
+    return '\n'.join(lines)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[1])
+    parser.add_argument('--session', help='会话 transcript（.jsonl）路径')
+    parser.add_argument('--limit', type=float, help='任务单上限（USD）')
+    parser.add_argument('--cny-per-usd', type=float, help='把花费和上限换算成元的汇率')
+    args = parser.parse_args(argv)
+    try:
+        explicit = Path(args.session) if args.session else None
+        root = Path(os.path.expanduser('~/.claude/projects'))
+        path = find_session(root, session_id=os.environ.get('CLAUDE_CODE_SESSION_ID'),
+                            explicit=explicit)
+        print(format_report(read_session(path), limit=args.limit, cny_per_usd=args.cny_per_usd))
+    except (OSError, ValueError) as exc:
+        print(f'task-cost: {exc}', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

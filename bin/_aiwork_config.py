@@ -113,6 +113,12 @@ DATA_ENTRIES = (
         'keep_days': None,
     },
     {
+        'name': 'family-availability',
+        'purpose': '各家族暂不可用的固定字段登记（含预计恢复时间），派活前先查，不按天数删除。',
+        'kind': '运行目录',
+        'keep_days': None,
+    },
+    {
         'name': 'logs',
         'purpose': '任务和评审留下的日志。',
         'kind': '工作产物',

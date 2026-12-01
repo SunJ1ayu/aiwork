@@ -15,6 +15,7 @@ from typing import NamedTuple
 import urllib.parse
 import urllib.request
 
+import _family_availability
 from _aiwork_config import builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
@@ -90,6 +91,7 @@ class Reason:
     LABEL_ABSENT = 'label_absent'
     UNTRUSTED = 'untrusted_actor'
     UNROUTED = 'builder_route_missing'
+    FAMILY_UNAVAILABLE = 'family_unavailable'
     CONFLICT = 'conflicting_dispatch_labels'
     STOPPED = 'owner_stopped'
     SENT = 'already_dispatched'
@@ -173,14 +175,22 @@ def label_kind(label):
     return base if base in LABELS and (len(parts) == 2 or parts[2]) else None
 
 
+def label_family(label):
+    parts = label.split(':', 2)
+    return parts[2] if len(parts) == 3 and parts[2] else None
+
+
 def relevant(row):
     return sorted((e for e in row['events'] if e.get('event') in ('labeled','unlabeled')
                    and label_kind((e.get('label') or {}).get('name', ''))),key=lambda e:int(e['id']))
 
 
-def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE):
+def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable=()):
     capacity({'max_active': max_active})
     state=upgraded(original)
+    # 派活之前先弄清各家可用性：暂不可用的家不派，只挂固定字段。
+    unavailable_by_family={e['family']: e for e in unavailable
+                           if isinstance(e, dict) and isinstance(e.get('family'), str) and e['family']}
     decisions=[]
     blocked=set()
     active=state.get('active')
@@ -229,9 +239,13 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE):
                     Reason.CLOSED if row['issue']['state']!='open' else
                     Reason.LABEL_ABSENT if label not in present or e['event']!='labeled' else
                     Reason.UNTRUSTED if actor(e) not in trusted else
-                    Reason.UNROUTED if not label_route(row['project'], label) else None)
+                    Reason.UNROUTED if not label_route(row['project'], label) else
+                    Reason.FAMILY_UNAVAILABLE if label_family(label) in unavailable_by_family else None)
             if reason:
-                decisions.append({'subject':name,'event_id':eid,'reason':reason})
+                decision={'subject':name,'event_id':eid,'reason':reason}
+                if reason == Reason.FAMILY_UNAVAILABLE:
+                    decision['availability']=unavailable_by_family[label_family(label)]
+                decisions.append(decision)
             else:
                 kinds.setdefault(label_kind(label), []).append((e, key))
         # Only trusted, present, routed labels can compete for the same dispatch.
@@ -446,7 +460,10 @@ def poll(config,folder,preview=False,backend=None):
             'action':e['event'],'label':e['label']['name'],
             'trusted':actor(e) in trusted_accounts(r['project'])} for r in rows for e in relevant(r)]
         record['stage']='admission'
-        result=plan(rows,state,backend.busy(),stops,limit)
+        # 登记读不动就整轮失败收场（fail-closed）：不派活、状态不动。
+        unavailable=_family_availability.active(_family_availability.default_directory(),
+                                                now=_family_availability.utcnow())
+        result=plan(rows,state,backend.busy(),stops,limit,unavailable=unavailable)
         if had_pending:
             result['candidate']=None
             for decision in result['decisions']:
