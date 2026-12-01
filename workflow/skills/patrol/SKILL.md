@@ -17,7 +17,7 @@ description: 每小时核对评审、合并收尾与派活进展。
 - 合并后抽查：按 `post_merge_check` 设置核对已由关卡直接合并的 PR，见下节。
 - 合并收尾：核实 PR 关联与说明，按 REVIEW-RULES 第二节「待办与业主决定」的关单规则核实对应 issue，手动补关符合关闭条件却仍开着的 issue。对已合并 PR，无论关联 issue 是否关闭，都去掉这次写代码任务的派活标签；占位释放只按标签来源的 `plan`（入口见 `docs/mac-host.md`「规则入口」）核对，不手工清状态。部署待办剩余机器操作和验收按 `workflow/CLAUDE.md`「谁来做」跟进；没有新的仓库改动任务时，不因 issue 仍开着或看板空闲而重新打写代码派活标签。
 - 关卡报冲突：按下节「冲突续接」处理。
-- 空闲派活：按项目的有效决定和路线图写任务单进对应 issue，云端只核对 GitHub 上的任务内容和进展，再打任务类派活标签；云端读不到本机容量与占位，实际准入由[标签来源](../../../bin/_label_dispatch.py)判断，多打的标签由标签来源排队；写单前按 `workflow/skills/delegate/SKILL.md`「按内容分开派单」核对。派不派、派哪一单见 `workflow/CLAUDE.md`「谁来做」。
+- 空闲派活：按项目的有效决定和路线图写任务单进对应 issue，汇总只核对 GitHub 上的任务内容和进展，再打任务类派活标签；汇总读不到本机容量与占位，实际准入由[标签来源](../../../bin/_label_dispatch.py)判断，多打的标签由标签来源排队；写单前按 `workflow/skills/delegate/SKILL.md`「按内容分开派单」核对。派不派、派哪一单见 `workflow/CLAUDE.md`「谁来做」。
 
 路线图记录方式见 REVIEW-RULES.md 第二节「待办与业主决定」。谁的话算指令见 `workflow/CLAUDE.md`「执行方提问与续接」的唯一定义。不自行批准、贴合并标签、推代码或修改关卡。
 
