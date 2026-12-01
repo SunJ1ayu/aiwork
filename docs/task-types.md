@@ -1,6 +1,6 @@
 # 任务类型入口
 
-[workflow/task-types.json](../workflow/task-types.json) 是环节与内置类型的唯一定义。它记录每种类型的环节顺序、执行方可见输入、产出、验收、停手条件以及是否评审。定义的读取与校验在 [task-run 的 plan](../bin/task-run)。项目可在自己的规矩中选用内置类型，或指定自己版本化的同格式 JSON 文件；新增类型是在配置中增加一项，新增环节也是配置项。组合由读项目规矩的 agent 完成，`plan` 只解析定义，不执行环节、不替 agent 排跨任务顺序。
+[workflow/task-types.json](../workflow/task-types.json) 是环节与内置类型的唯一定义。它记录每种类型的环节顺序、执行方可见输入、产出、验收、停手条件以及是否评审。定义的读取与校验在 [task-run 的 plan](../bin/task-run)。项目可在自己的规矩中选用内置类型，或指定自己版本化的同格式 JSON 文件；新增类型是在配置中增加一项，新增环节也是配置项。`plan` 只解析类型定义，不执行环节；跨任务的组合、持久记录与推进见[多步任务计划](../workflow/task-plans.md)。
 
 ```sh
 bin/task-run plan --type pull-request
