@@ -214,4 +214,4 @@ bin/aiwork-config runtime subcodex effort
 
 本项目汇总由云端巡检会话承担，可信账号由项目策略登记；OpenClaw 担任看门人，本机操作员为业主亲手交单的本机助手。实际工具、账号接线和机器设置留在本机，部署入口见 [机器设置目录](docs/machine-settings.md)。依据见 [角色决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7272182584)。
 
-跑 Agent 的机器不登录业主的 GitHub；执行方采用同一份工作规矩和权限，各自在普通账号下运行，只读得到自家构建私钥，不通过设置绕过工具自带检查。部署边界见 [安装说明](docs/linux-vm.md)。
+跑 Agent 的机器不登录业主的 GitHub；执行方采用同一份工作规矩和权限，各自在普通账号下运行，只读得到自家构建私钥，不通过设置绕过工具自带检查。该边界的依据见 [业主执行方账号决定](https://github.com/SunJ1ayu/aiwork/issues/171#issuecomment-6999202756)；安装手册尚缺的部署步骤在 [#171](https://github.com/SunJ1ayu/aiwork/issues/171) 跟进。
