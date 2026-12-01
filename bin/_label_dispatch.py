@@ -189,8 +189,7 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable
     capacity({'max_active': max_active})
     state=upgraded(original)
     # 派活之前先弄清各家可用性：暂不可用的家不派，只挂固定字段。
-    unavailable_by_family={e['family']: e for e in unavailable
-                           if isinstance(e, dict) and isinstance(e.get('family'), str) and e['family']}
+    unavailable_by_family={f: e for e in unavailable if (f := _family_availability.entry_family(e))}
     decisions=[]
     blocked=set()
     active=state.get('active')
@@ -460,7 +459,9 @@ def poll(config,folder,preview=False,backend=None):
             'action':e['event'],'label':e['label']['name'],
             'trusted':actor(e) in trusted_accounts(r['project'])} for r in rows for e in relevant(r)]
         record['stage']='admission'
-        # 登记读不动就整轮失败收场（fail-closed）：不派活、状态不动。
+        # 登记读不动就整轮失败收场（fail-closed）：不派新活、不做新的派发决定。
+        # 注意 pending 补投在这之前已跑完：那是上一轮已定投递的收尾，不是新派活；
+        # 登记读取要不要挪到补投之前，另行记待办，这里只把现状说准。
         unavailable=_family_availability.active(_family_availability.default_directory(),
                                                 now=_family_availability.utcnow())
         result=plan(rows,state,backend.busy(),stops,limit,unavailable=unavailable)

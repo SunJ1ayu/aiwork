@@ -9,9 +9,11 @@ from __future__ import annotations
 import argparse
 from datetime import datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 
 from _aiwork_config import data_path
 
@@ -25,15 +27,25 @@ FAMILY_RE = re.compile(r'[a-z][a-z0-9-]{0,31}')
 TIMESTAMP_RE = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z')
 
 # 只从我们自己的诊断原文里读恢复时间：不从报错猜、不把任意天数当恢复时间。
-# 英文要带重置类提示词（resets in / try again in / available in …）；
-# 中文按「约 N 天」「N 小时后」这类写法。
+# 日期和时长都必须挨着「表示恢复」的说法才算数（resets in / try again in /
+# back on … / 约 N 天 / N 小时后 …）：日志时间戳、裸日期、「N 天前」都不是恢复时间。
 ABSOLUTE_RE = re.compile(
-    r'\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?')
-EN_CUE = r'(?:in|after|within|reset[sd]*|retry|again|wait|unlock|available)'
+    r'\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?'
+    r'(Z|z|[+-]\d{2}:?\d{2})?')
+EN_CUE = (r'resets?|resetting|retries|retry|again|wait|unlock|unlocks|available|back'
+          r'|resume|reopen|restore[ds]?|recover(?:y|s|ed)?')
+EN_PREP = r'at|on|by|until|till|from|around|about'
+# 裸的 in / after / within 不是恢复提示词（否则「expire in 4 days」「Minimum 30 秒」
+# 都会压住一家），它们只跟在提示词后面当介词。
 EN_RELATIVE_RE = re.compile(
-    EN_CUE + r'[^\d]{0,16}(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)',
+    r'\b(?:' + EN_CUE + r')\b(?:\s+(?:' + EN_PREP + r'|in|after|within))?\s+'
+    r'(\d+)\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?)\b',
     re.IGNORECASE)
-ZH_RELATIVE_RE = re.compile(r'(\d+)\s*(?:个)?\s*(秒|分钟|小时|天|周|个月)\s*(?:后)?')
+ZH_RELATIVE_RE = re.compile(r'(\d+)\s*(?:个)?\s*(秒|分钟|小时|天|周|个月)\s*(前|后)?')
+_EN_CUE_BEFORE = re.compile(r'\b(?:' + EN_CUE + r')(?:\s+(?:' + EN_PREP + r'))?\s*$',
+                            re.IGNORECASE)
+_ZH_CUE_BEFORE = re.compile(r'(?:预计|大约|大概|估计|约|恢复|重置|重试|再试|可用|放回|回到|解锁)\s*$')
+_ZH_CUE_AFTER = re.compile(r'^\s*(?:恢复|重置|重试|再试|可用|回来|解除|解锁)')
 UNIT_SECONDS = {
     'sec': 1, 'second': 1, '秒': 1,
     'min': 60, 'minute': 60, '分钟': 60,
@@ -71,23 +83,62 @@ def _unit_seconds(raw: str) -> int:
     return UNIT_SECONDS[key]
 
 
+def _instant(match) -> datetime | None:
+    """把日期匹配变成 UTC 时刻：带偏移的按时区换算，写坏的日期跳过。"""
+    year, month, day, hour, minute, second = (
+        int(match.group(1)), int(match.group(2)), int(match.group(3)),
+        int(match.group(4) or 0), int(match.group(5) or 0), int(match.group(6) or 0))
+    try:
+        moment = datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc)
+    except ValueError:
+        return None
+    zone = match.group(7)
+    if not zone or zone in ('Z', 'z'):
+        return moment
+    sign = 1 if zone[0] == '+' else -1
+    digits = zone[1:].replace(':', '')
+    return moment - sign * timedelta(hours=int(digits[:2]), minutes=int(digits[2:4]))
+
+
+def _recovery_cue_around(text: str, match) -> bool:
+    """日期只有挨着恢复说法才算恢复时间；日志时间戳、链接里的日期不算。"""
+    before, after = text[:match.start()], text[match.end():]
+    return bool(_EN_CUE_BEFORE.search(before) or _ZH_CUE_BEFORE.search(before)
+                or _ZH_CUE_AFTER.match(after))
+
+
+def _zh_direction_ok(text: str, match) -> bool:
+    """中文相对式：「N 天前」是过去，不算恢复；「后」算；光杆数字要挨着恢复说法。"""
+    direction = match.group(3)
+    if direction == '前':
+        return False
+    if direction == '后':
+        return True
+    return bool(_ZH_CUE_BEFORE.search(text[:match.start()])
+                or _ZH_CUE_AFTER.match(text[match.end():]))
+
+
 def parse_recovery(text, now: datetime) -> str | None:
-    """从诊断原文里读出预计恢复时间；读不出来就是「未知」，不猜。"""
+    """从诊断原文里读出预计恢复时间；只认表示恢复的说法，读不出来就是「未知」，不猜。
+
+    一句话里有多个候选时取最近的未来那个；都已过去同样按「未知」记。
+    """
     if not isinstance(text, str) or not text:
         return None
+    candidates = []
     for match in ABSOLUTE_RE.finditer(text):
-        year, month, day, hour, minute, second = (
-            int(match.group(1)), int(match.group(2)), int(match.group(3)),
-            int(match.group(4) or 0), int(match.group(5) or 0), int(match.group(6) or 0))
-        try:
-            return iso(datetime(year, month, day, hour, minute, second, tzinfo=timezone.utc))
-        except ValueError:
+        if not _recovery_cue_around(text, match):
             continue
-    for pattern in (EN_RELATIVE_RE, ZH_RELATIVE_RE):
-        match = pattern.search(text)
-        if match:
-            return iso(now + timedelta(seconds=_unit_seconds(match.group(2)) * int(match.group(1))))
-    return None
+        moment = _instant(match)
+        if moment is not None:
+            candidates.append(moment)
+    for match in EN_RELATIVE_RE.finditer(text):
+        candidates.append(now + timedelta(seconds=_unit_seconds(match.group(2)) * int(match.group(1))))
+    for match in ZH_RELATIVE_RE.finditer(text):
+        if _zh_direction_ok(text, match):
+            candidates.append(now + timedelta(seconds=_unit_seconds(match.group(2)) * int(match.group(1))))
+    future = [moment for moment in candidates if moment > now]
+    return iso(min(future)) if future else None
 
 
 def public_entry(entry):
@@ -108,21 +159,35 @@ def public_entry(entry):
     return {'family': family, 'state': STATE, 'since': since, 'expected_recovery': recovery}
 
 
+def entry_family(entry):
+    """从登记项认出家族名；认不出就是 None。公开投影另做，这里只决定派不派。"""
+    if isinstance(entry, dict) and isinstance(entry.get('family'), str) and entry['family']:
+        return entry['family']
+    return None
+
+
 def _check_family(family) -> None:
     if not isinstance(family, str) or not FAMILY_RE.fullmatch(family):
         raise ValueError('invalid family name')
 
 
 def _load(path: Path) -> dict:
-    entry = json.loads(path.read_text(encoding='utf-8'))
+    # 报错带文件名不带目录：登记卡住时操作员要知道删哪个文件，又不写家目录。
+    name = path.name
+    try:
+        entry = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raise  # 文件已消失由调用方当「本来就没有」处理
+    except ValueError as exc:
+        raise ValueError(f'malformed availability entry: {name}') from exc
     if not isinstance(entry, dict):
-        raise ValueError('malformed availability entry')
+        raise ValueError(f'malformed availability entry: {name}')
     if public_entry(entry) is None:
-        raise ValueError('malformed availability entry')
+        raise ValueError(f'malformed availability entry: {name}')
     if entry.get('family') != path.stem:
-        raise ValueError('malformed availability entry')
+        raise ValueError(f'malformed availability entry: {name}')
     if _parse_timestamp(entry.get('last_seen')) is None:
-        raise ValueError('malformed availability entry')
+        raise ValueError(f'malformed availability entry: {name}')
     return entry
 
 
@@ -133,6 +198,26 @@ def _lapsed(entry: dict, now: datetime) -> bool:
     return _parse_timestamp(entry['last_seen']) + timedelta(seconds=RECHECK_SECONDS) <= now
 
 
+def _write_entry(path: Path, entry: dict) -> None:
+    # 先写同目录临时文件再原子替换：并发读永远不会看到半截条目（fail-closed）。
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix='.' + path.stem, suffix='.tmp')
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump(entry, stream, ensure_ascii=False)
+            stream.write('\n')
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(name, path)
+    finally:
+        if os.path.exists(name):
+            os.unlink(name)
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def mark(directory: Path, family: str, *, now: datetime,
          expected_recovery: str = UNKNOWN) -> dict:
     _check_family(family)
@@ -140,8 +225,13 @@ def mark(directory: Path, family: str, *, now: datetime,
         raise ValueError('invalid expected recovery time')
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    # 登记目录和同仓库的运行目录一样只给自己看（0o700），已经松了的也收紧。
+    os.chmod(directory, 0o700)
     path = directory / f'{family}.json'
-    current = _load(path) if path.is_file() else None
+    try:
+        current = _load(path) if path.is_file() else None
+    except FileNotFoundError:
+        current = None  # 并发 clear 刚删掉：当它本来就没有
     if current is not None and not _lapsed(current, now):
         # 同一次故障：起始时间不动；只有新读出的恢复时间才更新，观察时刻刷新。
         entry = dict(current, last_seen=iso(now))
@@ -150,7 +240,7 @@ def mark(directory: Path, family: str, *, now: datetime,
     else:
         entry = {'family': family, 'state': STATE, 'since': iso(now),
                  'expected_recovery': expected_recovery, 'last_seen': iso(now)}
-    path.write_text(json.dumps(entry, ensure_ascii=False) + '\n', encoding='utf-8')
+    _write_entry(path, entry)
     return entry
 
 
@@ -168,7 +258,10 @@ def active(directory: Path, *, now: datetime) -> list:
         return []
     live = []
     for path in sorted(directory.glob('*.json')):
-        entry = _load(path)
+        try:
+            entry = _load(path)
+        except FileNotFoundError:
+            continue  # 并发 clear 删掉的条目当它已经不存在；读不动的仍然整轮不放行
         if not _lapsed(entry, now):
             live.append(public_entry(entry))
     live.sort(key=lambda item: item['family'])
@@ -199,9 +292,9 @@ def main(argv=None) -> int:
     commands.add_parser('show')
     write = commands.add_parser('mark')
     write.add_argument('--family', required=True)
-    write.add_argument('--expected-recovery', required=True,
+    write.add_argument('--expected-recovery', default=UNKNOWN,
                        # help 由 argparse 按 % 展开，日期格式里的 % 要写成 %%。
-                       help=f'ISO（{DATE_FMT.replace("%", "%%")}）或「{UNKNOWN}」')
+                       help=f'ISO（{DATE_FMT.replace("%", "%%")}）或「{UNKNOWN}」，缺省「{UNKNOWN}」')
     drop = commands.add_parser('clear')
     drop.add_argument('--family', required=True)
     args = parser.parse_args(argv)

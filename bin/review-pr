@@ -719,12 +719,14 @@ def public_dispatch_report(report):
     if plan.get('tier') in ('documentation', 'code', 'high'):
         public['plan']['tier'] = plan['tier']
     # 暂不可用只报固定字段：值不合格式的整条不发，多余字段不跟着走。
-    public['unavailable'] = []
-    for item in report.get('unavailable') or []:
-        projected = _family_availability.public_entry(item)
-        if projected is not None:
-            public['unavailable'].append(projected)
-    public['unavailable'].sort(key=lambda item: item['family'])
+    # unavailable 是收尾仍暂不可用的快照；skipped_unavailable 是本轮因暂不可用没派的。
+    for key in ('unavailable', 'skipped_unavailable'):
+        public[key] = []
+        for item in report.get(key) or []:
+            projected = _family_availability.public_entry(item)
+            if projected is not None:
+                public[key].append(projected)
+        public[key].sort(key=lambda item: item['family'])
     if report.get('finalized') is True:
         public['finalized'] = True
     stopped = report.get('stopped')

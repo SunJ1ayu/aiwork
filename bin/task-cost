@@ -20,6 +20,13 @@ def _tokens(usage):
     }
 
 
+def _usd(value):
+    """记账里的钱只认 JSON 数字；缺字段或写成别的样子都当「未知」，不猜。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
 def read_session(path):
     """账有两个口径：记账事件的累计估算，和按消息去重后的用量合计。
 
@@ -77,13 +84,13 @@ def read_session(path):
         for name in sorted(raw):
             entry = raw.get(name) or {}
             models[name] = {
-                'cost_usd': entry.get('costUSD'),
+                'cost_usd': _usd(entry.get('costUSD')),
                 'input_tokens': int(entry.get('inputTokens') or 0),
                 'output_tokens': int(entry.get('outputTokens') or 0),
                 'cache_read_input_tokens': int(entry.get('cacheReadInputTokens') or 0),
                 'thinking_tokens': int(entry.get('thinkingTokens') or 0),
             }
-        cost_usd = cost_state.get('totalCostUSD')
+        cost_usd = _usd(cost_state.get('totalCostUSD'))
         has_unknown = cost_state.get('hasUnknownModelCost')
     return {'session_id': session_id, 'file': path.name,
             'message_count': len(messages), 'messages_after_cost': after,
@@ -96,7 +103,8 @@ def find_session(projects_root, *, session_id=None, explicit=None):
     if explicit is not None:
         path = Path(explicit)
         if not path.is_file():
-            raise FileNotFoundError(f'会话记录不存在：{path}')
+            # 报错只带文件名不带目录：不写家目录（README「不写家目录」）。
+            raise FileNotFoundError(f'会话记录不存在：{path.name}')
         return path
     root = Path(projects_root)
     if session_id:
@@ -107,7 +115,7 @@ def find_session(projects_root, *, session_id=None, explicit=None):
     transcripts = sorted((item for item in root.glob('**/*.jsonl') if item.is_file()),
                          key=lambda item: item.stat().st_mtime)
     if not transcripts:
-        raise FileNotFoundError(f'{root} 下没有会话记录')
+        raise FileNotFoundError('没有找到任何会话记录')
     return transcripts[-1]
 
 
@@ -119,20 +127,26 @@ def format_report(data, *, limit=None, cny_per_usd=None):
         headline += f" · 此后新增 {data['messages_after_cost']} 条未计入"
     lines.append(headline)
     if data['cost_usd'] is None:
-        lines.append('估算花费：尚无记账事件，只有用量合计')
+        if data['cost_events']:
+            lines.append('估算花费：记账事件未给出合计数字，只有用量合计')
+        else:
+            lines.append('估算花费：尚无记账事件，只有用量合计')
     else:
         lines.append(f"估算花费 ${data['cost_usd']:.6f} USD（记账事件口径）")
-        for name, entry in data['models'].items():
-            lines.append(f"模型 {name}：${entry['cost_usd']:.6f} USD · "
-                         f"输入 {entry['input_tokens']:,} · 输出 {entry['output_tokens']:,} · "
-                         f"缓存读 {entry['cache_read_input_tokens']:,}（记账事件口径）")
+    for name, entry in data['models'].items():
+        # 价目未知就写「未知」，不拿 0 冒充，也不在格式化上崩。
+        cost = '价目未知' if entry['cost_usd'] is None else f"${entry['cost_usd']:.6f} USD"
+        lines.append(f"模型 {name}：{cost} · "
+                     f"输入 {entry['input_tokens']:,} · 输出 {entry['output_tokens']:,} · "
+                     f"缓存读 {entry['cache_read_input_tokens']:,}（记账事件口径）")
     tokens = data['message_tokens']
     lines.append(f"消息合计 tokens：输入 {tokens['input_tokens']:,} · "
                  f"输出 {tokens['output_tokens']:,} · 缓存读 {tokens['cache_read_input_tokens']:,} · "
                  f"缓存写 {tokens['cache_creation_input_tokens']:,}")
     if limit is not None:
         if data['cost_usd'] is None:
-            lines.append(f'上限 ${limit:.6f} USD：无法比较（没有估算）')
+            reason = '记账未给出合计' if data['cost_events'] else '没有估算'
+            lines.append(f'上限 ${limit:.6f} USD：无法比较（{reason}）')
         else:
             gap = limit - data['cost_usd']
             word, value = ('还差', gap) if gap >= 0 else ('已超', -gap)
@@ -158,8 +172,12 @@ def main(argv=None) -> int:
         path = find_session(root, session_id=os.environ.get('CLAUDE_CODE_SESSION_ID'),
                             explicit=explicit)
         print(format_report(read_session(path), limit=args.limit, cny_per_usd=args.cny_per_usd))
-    except (OSError, ValueError) as exc:
-        print(f'task-cost: {exc}', file=sys.stderr)
+    except (OSError, ValueError, TypeError) as exc:
+        detail = str(exc)
+        name = getattr(exc, 'filename', None)
+        if isinstance(name, str) and name:
+            detail = detail.replace(name, Path(name).name)  # 错误文案同样不写家目录
+        print(f'task-cost: {detail}', file=sys.stderr)
         return 1
     return 0
 

@@ -35,6 +35,7 @@
 | PR 修改轮数上限、已用轮数及业主例外 | 项目 main 策略与汇总记录 | 上限与例外由业主决定；轮数核对与记录由汇总办理 | [轮数与刹车](../REVIEW-RULES.md#三刹车防止无限审查) | [修改轮数显示与对账](../gate/README.md#修改轮数显示) |
 | 接口与 Git 操作超时、重试 | 各程序入口及已支持的本机覆盖 | 本机操作员 | [评审入口](review-handoff.md)、[关卡请求](../gate/github.mjs)、[关卡流程](../gate/run.mjs) | [运行参数核对](linux-vm.md#运行参数与版本核对) |
 | 测试套件时限 | 离线测试入口环境 | 执行方 | [总跑入口](../bin/rust-check-review-tooling) | [测试说明](../README.md#tests-run-for-tooling-changes) |
+| 「暂不可用」登记「未知」恢复的复查窗口 | 代码默认值（暂未挪进本机设置） | 业主 | [RECHECK_SECONDS](../bin/_family_availability.py) | [家族暂不可用登记测试](../tests/test_family_availability.py) |
 
 ## 扫描与看门人
 
