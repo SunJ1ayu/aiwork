@@ -322,6 +322,11 @@ def dispatch_attempt(settings, number, directory, control, explicit=False):
     head = pr['head']['sha']
     if not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}', head):
         raise ValueError('PR head is not a commit SHA')
+    if not explicit and pr.get('draft') is True:
+        # 派前复查草稿：扫描后被转成草稿的自动轮不派正式评审，下次扫描再看；
+        # 可信账号贴评审标签是明确要求，草稿也照派。
+        print('没事可做：PR 现在是草稿，自动轮不派正式评审。')
+        return
     _, blob = main_policy(api, token, repository)
     # 作者家族只用关卡从推送记录的认定（#245 第 2 条）：读状态的口子只收仓库
     # 和 PR 号，执行方自报的家族没有去处。
@@ -634,19 +639,30 @@ class AutoReason:
     DISPATCHED = 'already_dispatched'
 
 
-def auto_reason(pr, state, *, registered, shielded):
-    # 派不派只看现成事实：谁开的（11-25 6b「自动派只派登记执行方的 PR」）、
-    # 是不是草稿、CI 绿不绿（只认关卡 G1）、这一 head 派过一轮没有。
+def listed_reason(pr, *, registered):
+    # 列表项里就有的事实先判（11-25 6b「自动派只派登记执行方的 PR」、草稿
+    # 不派）：判掉的不花一次关卡状态读取。
     author = (pr.get('user') or {}).get('login')
     if author not in registered:
         return AutoReason.NOT_REGISTERED
     if pr.get('draft') is True:
         return AutoReason.DRAFT
+    return None
+
+
+def state_reason(state, *, shielded):
+    # 读了关卡状态才判的：CI 绿不绿（只认关卡 G1）、这一 head 派过一轮没有。
     if not ci_green(state):
         return AutoReason.NOT_GREEN
     if shielded:
         return AutoReason.DISPATCHED
     return AutoReason.DISPATCH
+
+
+def auto_reason(pr, state, *, registered, shielded):
+    # 派不派只看现成事实，判定次序：列表项先判，再判关卡状态；几条不派的
+    # 理由谁先谁后不改变「不派」。
+    return listed_reason(pr, registered=registered) or state_reason(state, shielded=shielded)
 
 
 def auto_run_round(settings_path, settings, number):
@@ -682,6 +698,9 @@ def auto_scan(settings_path, *, api=None, run_round=None):
         number = item.get('number')
         if type(number) is not int or number < 1:
             continue
+        # 谁开的、是不是草稿在列表项里已有：先按它们过滤，再读关卡状态。
+        if listed_reason(item, registered=registered) is not None:
+            continue
         try:
             state = api['_leg_session'].network_read(
                 lambda: api['read_dispatch_state'](repository, number))
@@ -690,7 +709,7 @@ def auto_scan(settings_path, *, api=None, run_round=None):
                 continue
             _, control = control_directory(repository, number)
             shielded = auto_shield(read_record(control / (head + '.json')), head, number)
-            reason = auto_reason(item, state, registered=registered, shielded=shielded)
+            reason = state_reason(state, shielded=shielded)
         except Exception as error:
             # 对外只留 PR 号和异常类型名，不带路径和正文。当前状态读不到的那张
             # 本次不判不派，下次扫描再看；不带走其余各张。
@@ -714,7 +733,8 @@ def auto_scan(settings_path, *, api=None, run_round=None):
         return outcome
 
     if candidates:
-        with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
+        # 线程池按容量（concurrency）设上限；容量锁照旧兜住跨入口的并发。
+        with ThreadPoolExecutor(max_workers=min(len(candidates), settings['concurrency'])) as pool:
             list(pool.map(one, candidates))
     return {'rounds': candidates, 'stalled': stalled}
 

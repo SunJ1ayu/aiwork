@@ -586,7 +586,10 @@ def project_reviewer_bot(token: str, repository: str) -> str:
 def github_items(token: str, endpoint: str):
     page = 1
     while True:
-        raw = github(token, f'{endpoint}?per_page=100&page={page}',
+        # 端点本来带查询串（如 pulls?state=open）时用 & 续上分页参数，查询
+        # 条件和 per_page/page 都按原意送到 GitHub。
+        sep = '&' if '?' in endpoint else '?'
+        raw = github(token, f'{endpoint}{sep}per_page=100&page={page}',
                      raw=True, timeout=30, retry_reads=False)
         try:
             items = json.loads(raw)

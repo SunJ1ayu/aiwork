@@ -23,7 +23,7 @@
 2. 改代码时，先写先红的测试，再实现（怎么算见 REVIEW-RULES 第一节第 3 条第 1 步）。
 3. 全跑项目 `tests/`，核对结果及已明确允许的例外。
 4. 提交后按下文「机器人推送与开 PR」推送并提交完整说明；已有 PR 就更新原 PR 正文，然后停下。
-5. PR 开好、CI 绿了以后停下，不交接、不自行请求评审：评审由派发入口的自动触发派出（登记执行方的 PR、当前 head CI 绿、还没评过就派一轮，见 `docs/review-handoff.md`），执行方不登录或调用评审机器（机器设置与边界见 README「评审位置」）。评审方用 `review-pr` 派评审腿。
+5. PR 开好、CI 绿了以后停下，不交接、不自行请求评审：评审由派发入口的自动触发派出（登记执行方的 PR、当前 head CI 绿、当前 head 还没派过一轮就派一轮，见 `docs/review-handoff.md`），执行方不登录或调用评审机器（机器设置与边界见 README「评审位置」）。评审方用 `review-pr` 派评审腿。
    `review-pr` 必须在沙箱外运行；使用目标仓库当前 PR head 和 main 的规则来源。
    `review-pr` 从共享检出跑，跑之前先把共享检出更新到最新 main。
    派评审使用 `review-pr --auto`；家族由程序按推送记录认定，不靠执行方自报（#245 第 2 条）；分档、顺序和目标见项目 main 的 `.aiwork/policy.json`，工具用法见 README「Review commands」。
