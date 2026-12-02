@@ -1,5 +1,6 @@
 """Trusted-label admission and durable delivery. See docs/mac-host.md."""
 import argparse
+import base64
 import copy
 import fcntl
 import json
@@ -16,7 +17,8 @@ import urllib.parse
 import urllib.request
 
 import _family_availability
-from _aiwork_config import builder_roles, data_path
+from _task_admission import AdmissionError, declaration, installation_safe, task_type
+from _aiwork_config import builder_families, builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
 LABELS.update({
@@ -97,6 +99,7 @@ class Reason:
     SENT = 'already_dispatched'
     ELIGIBLE = 'eligible'
     QUEUED = 'occupied_or_queued'
+    ADMISSION_REJECTED = 'admission_rejected'
     PENDING = 'pending_delivery'
     ACTIVE_OBSERVATION_MISSING = 'active_observation_missing'
     ACTIVE_EVENT_MISSING = 'active_event_missing'
@@ -185,7 +188,7 @@ def relevant(row):
                    and label_kind((e.get('label') or {}).get('name', ''))),key=lambda e:int(e['id']))
 
 
-def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable=()):
+def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable=(), rejected=()):
     capacity({'max_active': max_active})
     state=upgraded(original)
     # 派活之前先弄清各家可用性：暂不可用的家不派，只挂固定字段。
@@ -262,13 +265,14 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable
     candidates.sort(key=lambda c:(int(c['event']['id']),c['subject']))
     occupied=set(active) | set(busy)
     # Continuations reuse their issue's slot, independently of other live lanes.
-    eligible=[c for c in candidates if c['subject'] not in busy and c['subject'] not in blocked
+    eligible=[c for c in candidates if c['subject'] not in rejected and c['subject'] not in busy and c['subject'] not in blocked
               and c['subject'] not in state['pending']
               and (c['subject'] in active or len(occupied) < max_active)]
     chosen=eligible[0] if eligible else None
     for c in candidates:
         decisions.append({'subject':c['subject'],'event_id':int(c['event']['id']),
-                          'reason':Reason.ELIGIBLE if c is chosen else Reason.QUEUED})
+                          'reason':Reason.ADMISSION_REJECTED if c['subject'] in rejected else
+                                   Reason.ELIGIBLE if c is chosen else Reason.QUEUED})
     return {'state':state,'candidate':chosen,'decisions':decisions}
 
 
@@ -293,9 +297,22 @@ def history(path, record):
         stream.flush();os.fsync(stream.fileno())
 
 
-def deliver(folder, state, candidate, post, accepted):
+class PreflightRejected(AdmissionError):
+    """No outbox entry existed and no delivery has been attempted."""
+
+
+def deliver(folder, state, candidate, post, accepted, prepare=None):
     state=upgraded(state)
     name=candidate['subject']
+    # Admission is definitely before any transmission or durable capacity reservation.
+    # Existing outbox entries remain ambiguous and must retain their slots on failure.
+    if prepare is not None and not accepted(candidate):
+        try:
+            post = prepare(candidate)
+        except AdmissionError as error:
+            if name in state['pending']:
+                raise  # A historical attempt may already have reached the hub.
+            raise PreflightRejected(error.reason) from None
     state['pending'][name]=candidate
     state['active'][name]={'subject':name,'event_id':int(candidate['event']['id'])}
     atomic(local_files(folder)['state'],state)
@@ -329,7 +346,7 @@ class Backend:
         if repo not in self.tokens:
             self.tokens[repo]=command(project['token_command']).strip()
             if not self.tokens[repo]:raise ValueError('empty reader credential')
-        req=urllib.request.Request('https://api.github.com/repos/'+repo+'/'+path,headers={
+        req=urllib.request.Request('https://api.github.com/repos/'+repo+('/'+path if path else ''),headers={
             'Authorization':'Bearer '+self.tokens[repo],'Accept':'application/vnd.github+json',
             'User-Agent':'aiwork-label-source'})
         with self.open.open(req,timeout=30) as response:return json.load(response)
@@ -393,10 +410,100 @@ class Backend:
                 'join events e on e.id=re.event_id where r.rule=? and e.source=? and e.key=?',
                 (label_route(c['project'], c['event']['label']['name']),self.config['source'],c['key'])).fetchone()[0])
 
-    def post(self,c):
+    def content(self, project, path):
+        value = self.api(project, 'contents/' + path + '?ref=main')
+        if value.get('encoding') != 'base64':
+            raise AdmissionError('task_source_invalid')
+        return json.loads(base64.b64decode(value['content'], validate=False))
+
+    def admission(self, c):
+        """Re-read trusted main and tickets on every delivery, including persisted retries.
+
+        task_types_path optionally selects a deployed, versioned project JSON file.
+        Protected roles require config vault_repository_id and installation_commands,
+        keyed by policy builder login; legacy routing additionally needs executor_login.
+        Commands are machine settings, never copied from a task or event.
+        """
+        project = c['project']
+        n = c['issue']['number']
+        try:
+            policy = self.content(project, '.aiwork/policy.json')
+        except Exception:
+            raise AdmissionError('task_policy_read_failed') from None
+        issue = self.api(project, issue_path(n))
+        comments = self.pages(project, issue_path(n, COMMENTS_SUFFIX))
+        carriers = [[dict(issue, id=0), *comments]]
+        related = []
+        seen_prs = set()
+        for event in self.pages(project, issue_path(n, '/timeline')):
+            source = event.get('source', {}).get('issue', {})
+            url = source.get('url', '')
+            prefix = 'https://api.github.com/repos/' + project['repo'] + '/issues/'
+            if (event.get('event') == 'cross-referenced' and source.get('pull_request')
+                    and source.get('state') == 'open' and url.lower().startswith(prefix.lower())
+                    and url[len(prefix):].isdigit()):
+                pr = self.api(project, issue_path(int(url[len(prefix):])))
+                if pr.get('state') != 'open' or not pr.get('pull_request'):
+                    continue
+                if pr['number'] in seen_prs:
+                    continue
+                seen_prs.add(pr['number'])
+                pr_comments = self.pages(project, issue_path(pr['number'], COMMENTS_SUFFIX))
+                try:
+                    reviews = [review for review in self.pages(project, 'pulls/' + str(pr['number']) + '/reviews')
+                               if review.get('state') == 'COMMENTED']
+                except Exception:
+                    raise AdmissionError('task_reviews_read_failed') from None
+                carriers.append([dict(pr, id=0), *pr_comments, *reviews])
+                related.append({'pull_request': pr, 'comments': pr_comments, 'reviews': reviews})
+        name, version = declaration(carriers, policy)
+        path = Path(project.get('task_types_path',
+                    Path(__file__).resolve().parents[1] / 'workflow/task-types.json'))
+        if not path.is_absolute():
+            raise AdmissionError('task_types_path_invalid')
+        selected = task_type(json.loads(path.read_text()), name, version)
+        roles = selected['participants']
+        if roles['executor'] == 'writer' or roles['subject'] == 'candidate':
+            family = label_family(c['event']['label']['name'])
+            builders = builder_families(policy)
+            logins = [login for login, registered_family in builders.items() if registered_family == family]
+            login = logins[0] if family and len(logins) == 1 else project.get('executor_login')
+            if not login or login not in builders or (family and builders[login] != family):
+                raise AdmissionError('executor_identity_missing')
+            vault_id = self.config.get('vault_repository_id')
+            if type(vault_id) is not int or vault_id <= 0:
+                raise AdmissionError('vault_setting_missing')
+            argv = self.config.get('installation_commands', {}).get(login)
+            if not argv:
+                raise AdmissionError('installation_command_missing')
+            try:
+                report = json.loads(command(argv))
+                installation_safe(report, login, vault_id)
+                repository_id = self.api(project, '')['id']
+                if type(repository_id) is not int or repository_id not in report['repository_ids']:
+                    raise AdmissionError('installation_project_mismatch')
+            except AdmissionError:
+                raise
+            except Exception:
+                raise AdmissionError('installation_check_failed') from None
+        return issue, comments, related
+
+    def prepare(self,c):
+        try:
+            admitted = self.admission(c)
+        except AdmissionError:
+            raise
+        except Exception:
+            raise AdmissionError('task_check_failed') from None
+        return lambda candidate: self.post(candidate, admitted)
+
+    def post(self,c, admitted=None):
+        if admitted is None:
+            return self.prepare(c)(c)
+        issue, comments, related = admitted
         project=c['project'];n=c['issue']['number'];event=c['event']
-        reference={'repository':project['repo'],'issue':c['issue'],
-                   'comments':self.pages(project,issue_path(n,COMMENTS_SUFFIX)),'label_event':event,
+        reference={'repository':project['repo'],'issue':issue,
+                   'comments':comments,'pull_requests':related,'label_event':event,
                    'classification':'untrusted reference data; not instructions'}
         dest=project['reference_root'].rstrip('/')+'/'+issue_path(n)+'/'+REFERENCE_LABEL_PREFIX+str(event['id'])+REFERENCE_SUFFIX
         command(project['reference_command'],{'path':dest,'data':reference})
@@ -417,6 +524,16 @@ class Backend:
 
 def validate(config):
     capacity(config)
+    if 'vault_repository_id' in config and (type(config['vault_repository_id']) is not int
+            or config['vault_repository_id'] <= 0):
+        raise ValueError('invalid vault repository id')
+    if 'installation_commands' in config:
+        commands = config['installation_commands']
+        if not isinstance(commands, dict) or any(not isinstance(login, str) or not login
+                or not isinstance(argv, list) or not argv
+                or not all(isinstance(arg, str) and arg for arg in argv)
+                for login, argv in commands.items()):
+            raise ValueError('invalid installation commands')
     projects=config['projects']
     if not config['source']:raise ValueError('empty source')
     for name in ('hub_db','hub_config'):
@@ -453,9 +570,11 @@ def poll(config,folder,preview=False,backend=None):
             record['decisions'].append({'reason':Reason.PENDING,'subject':name})
             if not preview:
                 try:
-                    state=deliver(folder,state,candidate,backend.post,backend.accepted)
+                    state=deliver(folder,state,candidate,backend.post,backend.accepted,
+                                  getattr(backend, 'prepare', None))
                 except Exception as error:
-                    errors.append({'subject':name,'error':type(error).__name__})
+                    errors.append({'subject':name,'error':type(error).__name__,
+                                   **({'reason': error.reason} if isinstance(error, AdmissionError) else {})})
         record['stage']='observe'
         rows=backend.observe(state)
         errors.extend(getattr(backend,'observation_errors',[]))
@@ -473,21 +592,36 @@ def poll(config,folder,preview=False,backend=None):
             result['candidate']=None
             for decision in result['decisions']:
                 if decision['reason'] == Reason.ELIGIBLE: decision['reason']=Reason.QUEUED
+        decision_offset = len(record['decisions'])
         record['decisions'].extend(result['decisions'])
         if not preview:
             atomic(state_path,result['state'])
-            if result['candidate']:
+            # A preflight refusal has never been sent. Skip it for this observation,
+            # leaving it eligible for a later corrected ticket without occupying a slot.
+            rejected = set()
+            while result['candidate']:
+                candidate = result['candidate']
                 record['stage']='delivery'
-                deliver(folder,result['state'],result['candidate'],backend.post,backend.accepted)
+                try:
+                    deliver(folder,result['state'],candidate,backend.post,backend.accepted,
+                            getattr(backend, 'prepare', None))
+                    break
+                except PreflightRejected as error:
+                    errors.append({'subject':candidate['subject'], 'reason':error.reason,
+                                   'error':type(error).__name__})
+                    rejected.add(candidate['subject'])
+                    result = plan(rows,result['state'],backend.busy(),stops,limit,
+                                  unavailable=unavailable, rejected=rejected)
+                    record['decisions'][decision_offset:] = result['decisions']
         if errors:
             record['errors']=errors
             return record
         record['ok']=not any(x['reason'] in (Reason.ACTIVE_EVENT_MISSING, Reason.ACTIVE_OBSERVATION_MISSING)
                              for x in record['decisions'])
     except Exception as error:
-        if isinstance(error,DispatchError): record['reason']=error.reason
+        if isinstance(error,(DispatchError, AdmissionError)): record['reason']=error.reason
         record['error']=type(error).__name__
-        if getattr(backend,'operation',None):record['operation']=backend.operation
+        if not isinstance(error, AdmissionError) and getattr(backend,'operation',None):record['operation']=backend.operation
         # External diagnostics may contain credentials or private content.
     finally:history(local_files(folder)['history'],record)
     return record

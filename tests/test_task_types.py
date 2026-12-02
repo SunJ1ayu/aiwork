@@ -105,7 +105,7 @@ class TaskTypes(unittest.TestCase):
         import _label_dispatch as dispatch
         for task_type in ('pull-request', 'model-evaluation'):
             issue = {'number': 17, 'state': 'open', 'labels': [{'name': 'aiwork:task:openai'}],
-                     'body': 'task_type: ' + task_type}
+                     'body': '## 任务单\n类型 `' + task_type + '`（任务类型定义 `version` 1）'}
             project = {'repo': 'example/project', 'owner': 'owner', 'bot': 'summary',
                        'rule': 'legacy', 'builder_rules': {'openai': 'executor'}}
             event = {'id': 1, 'event': 'labeled', 'actor': {'login': 'owner'},
@@ -122,6 +122,7 @@ class TaskTypes(unittest.TestCase):
         spec = json.loads((ROOT / 'workflow/task-types.json').read_text())
         spec['types']['inspect'] = copy.deepcopy(spec['types']['model-evaluation'])
         spec['types']['inspect']['stages'] = ['inspect', 'summary']
+        spec['types']['inspect']['participants'] = {'executor': 'builder', 'subject': 'none'}
         file = self.write('types.json', spec)
         result = self.run_cli('plan', '--types', file, '--type', 'inspect')
         self.assertEqual(result.returncode, 0, result.stderr)

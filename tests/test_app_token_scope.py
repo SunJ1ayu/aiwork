@@ -52,6 +52,69 @@ print('201')
         return subprocess.run([str(helper or ROOT / "bin/gh-app-token"), role, *args], env=env,
                               capture_output=True, text=True, timeout=10)
 
+    def test_real_shell_installation_audit_fd3_revocation_and_failure_status(self):
+        # Replace HTTP at Python startup, retaining the real shell, argv and fd3 path.
+        mocks = self.root / 'http-fixture'
+        mocks.mkdir()
+        (mocks / 'sitecustomize.py').write_text('''import json, os, pathlib, urllib.request
+log = pathlib.Path(os.environ['AUDIT_CALLS'])
+class Response:
+    def __init__(self, value): self.value = value
+    def __enter__(self): return self
+    def __exit__(self, *a): pass
+    def read(self, *a): return json.dumps(self.value).encode() if self.value is not None else b''
+class Opener:
+    def open(self, req, timeout):
+        path = req.full_url.removeprefix('https://api.github.com')
+        with log.open('a') as stream:
+            stream.write(json.dumps([req.method, path]) + '\\n')
+        mode = os.environ.get('AUDIT_MODE', '')
+        if path.startswith('/app'):
+            assert req.get_header('Authorization') == 'Bearer stub.stub.stub'
+        else:
+            assert req.get_header('Authorization') == 'Bearer fixture-installation-token'
+        if path == '/app': return Response({'id': 1, 'slug': 'example'})
+        if path == '/app/installations/2':
+            count = sum('/app/installations/2' in line and 'access_tokens' not in line for line in log.read_text().splitlines())
+            return Response({'id': 2, 'app_id': 1, 'repository_selection':
+                'all' if mode == 'all' or (mode == 'selection-change' and count > 1) else 'selected',
+                'suspended_at': None, 'updated_at': count})
+        if path.endswith('/access_tokens'):
+            assert json.loads(req.data) == {'permissions': {'metadata': 'read'}}
+            return Response({'token': 'fixture-installation-token', 'permissions': {'metadata': 'read'}})
+        if path.startswith('/installation/repositories'):
+            count = sum('/installation/repositories' in line for line in log.read_text().splitlines())
+            if mode == 'http-failure': raise OSError('private-canary')
+            return Response({'total_count': 1, 'repositories': [{'id': 12 if mode == 'range-change' and count > 1 else 11}]})
+        if path == '/installation/token' and req.method == 'DELETE': return Response(None)
+        raise AssertionError('unexpected request')
+urllib.request.build_opener = lambda *a: Opener()
+''')
+        self.env.update(PYTHONPATH=str(mocks), AUDIT_CALLS=str(self.root/'audit-calls'))
+        for mode in ('', 'all', 'http-failure', 'selection-change', 'range-change'):
+            self.env['AUDIT_MODE'] = mode
+            calls = Path(self.env['AUDIT_CALLS'])
+            calls.unlink(missing_ok=True)
+            result = self.invoke(['--installation-audit'], [])
+            with self.subTest(mode=mode):
+                records = [json.loads(line) for line in calls.read_text().splitlines()]
+                if mode in ('', 'all'):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    report = json.loads(result.stdout)
+                    self.assertEqual(report['repository_selection'], 'all' if mode else 'selected')
+                    self.assertEqual(report['repository_ids'], [] if mode else [11])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, '')
+                self.assertNotIn('private-canary', result.stderr)
+                self.assertNotIn('fixture-installation-token', result.stdout + result.stderr)
+                self.assertNotIn('stub.stub.stub', result.stdout + result.stderr)
+                if mode != 'all': self.assertEqual(records[-1], ['DELETE', '/installation/token'])
+                else: self.assertFalse(any(r[0] == 'POST' for r in records))
+        result = self.invoke(['--installation-audit', '--repo', 'SunJ1ayu/aiwork'], [])
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, '')
+
     def test_retry_uses_only_final_response(self):
         curl = self.root / 'bin/curl'
         original = curl.read_text()

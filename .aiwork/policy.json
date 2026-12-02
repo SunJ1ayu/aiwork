@@ -91,7 +91,9 @@
     "kimi-review-home/config.toml",
     "kimi-review-home/hooks/guard.mjs",
     "bin/label-dispatch",
-    "bin/_label_dispatch.py"
+    "bin/_label_dispatch.py",
+    "bin/_task_admission.py",
+    "bin/_family_availability.py"
   ],
   "review_dispatch": {
     "targets": {

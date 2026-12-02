@@ -14,6 +14,7 @@ import urllib.parse
 import urllib.request
 
 from _aiwork_config import data_path
+from _task_admission import task_type
 
 ROOT = Path(__file__).resolve().parents[1]
 LIMIT = 2 * 1024 * 1024
@@ -44,8 +45,8 @@ def digest(value):
 def plan(path, name):
     config = read_json(path)
     require(config['version'] == 1, 'unsupported_type_version')
-    selected = config['types'][name]
-    require(set(selected) == {'stages', 'inputs', 'outputs', 'acceptance', 'stop', 'review'},
+    selected = task_type(config, name, config['version'])
+    require(set(selected) == {'stages', 'inputs', 'outputs', 'acceptance', 'stop', 'review', 'participants'},
             'invalid_task_type')
     require(isinstance(selected['stages'], list) and selected['stages'], 'missing_stages')
     require(len(set(selected['stages'])) == len(selected['stages']), 'duplicate_stages')

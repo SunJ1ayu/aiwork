@@ -14,6 +14,7 @@
   },
   "types": {
     "pull-request": {
+      "participants": {"executor": "builder", "subject": "none"},
       "stages": ["dispatch", "inspect", "pull-request", "ci", "review", "merge", "record"],
       "inputs": "可信任务单、项目规矩与代码；评审输入按评审入口。",
       "outputs": "本项目的分支、PR 与原始验证记录；不含私人内容。",
@@ -22,6 +23,7 @@
       "review": {"tier": "project-main-policy", "entry": "docs/review-handoff.md"}
     },
     "model-evaluation": {
+      "participants": {"executor": "evaluator", "subject": "candidate"},
       "stages": ["dispatch", "inspect", "evaluate", "compare", "summary", "record"],
       "inputs": "可信任务单指定的固定套件、模型设置项和同套件历史结果；被测模型仅收到该题 prompt，不见评分、其他题或其他模型产出。",
       "outputs": "运行开始后在本机 tasks 下本轮独立目录写 result.json；输入校验未通过时的处理见本类型 stop；任务单记录运行回执供汇总读取，不自动公开原始回答。",

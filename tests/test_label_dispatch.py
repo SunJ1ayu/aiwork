@@ -32,6 +32,382 @@ def state():
     # Existing persisted states must remain readable after upgrading.
     return {'sent':[], 'active':None, 'cutoffs':{}, 'stopped':[]}
 
+class TaskSafety(unittest.TestCase):
+    def test_post_refuses_a_task_without_trusted_type_before_writing(self):
+        backend = d.Backend({})
+        backend.pages = lambda *a: []
+        backend.content = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'}}
+        backend.api = lambda *a: {'number': 1, 'body': '', 'user': {'login': 'owner'}}
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'task_'):
+                backend.post(self_candidate())
+            command.assert_not_called()
+
+    def test_candidate_role_must_use_builtin_tool_free_evaluation(self):
+        from _task_admission import task_type
+        config = json.loads((ROOT/'workflow/task-types.json').read_text())
+        config['types']['pull-request']['participants'] = {
+            'executor': 'builder', 'subject': 'candidate'}
+        with self.assertRaisesRegex(ValueError, 'candidate_requires_tool_free_evaluation'):
+            task_type(config, 'pull-request', 1)
+
+    def test_scope_refuses_access_unknown_and_all_installations(self):
+        from _task_admission import installation_safe
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11, 12], 'total_count': 2}
+        installation_safe(good, 'example[bot]', 99)
+        for changes in ({'repository_ids': [11, 99]}, {'repository_selection': 'all'},
+                        {'total_count': 3}, {'login': 'other[bot]'},
+                        {'repository_ids': [11, 11]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                installation_safe(dict(good, **changes), 'example[bot]', 99)
+
+    def test_declaration_trust_latest_and_conflicts(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        def ticket(i, kind='pull-request', login='summary', tail=''):
+            return {'id': i, 'user': {'login': login}, 'body':
+                '## 任务单\n类型 `' + kind + '`（[任务类型定义](https://example.invalid) `version` 1）。' + tail}
+        self.assertEqual(declaration([[ticket(1), ticket(2, login='outsider')]], policy), ('pull-request', 1))
+        for carriers in ([[]], [[ticket(1), dict(ticket(2), body='## 修改单\n无类型')]],
+                         [[ticket(1)], [ticket(2, 'model-evaluation')]],
+                         [[ticket(1, tail=' 类型 `model-evaluation` `version` 1')]]):
+            with self.subTest(carriers=carriers), self.assertRaises(ValueError):
+                declaration(carriers, policy)
+
+    def test_owner_only_policy_accepts_declaration(self):
+        from _task_admission import declaration
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'body':
+                  '## 任务单\n类型 `pull-request` `version` 1'}
+        self.assertEqual(declaration([[ticket]], {'owner': 'owner'}), ('pull-request', 1))
+
+    def test_wrapped_declaration_stays_within_one_paragraph(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'body':
+                  '## 任务单\n类型 `pull-request`\n（任务类型定义 `version` 1）'}
+        self.assertEqual(declaration([[ticket]], policy), ('pull-request', 1))
+        for separator in ('\n\n', '\n## 另一节\n'):
+            split = dict(ticket, body='## 任务单\n类型 `pull-request`' + separator + '`version` 1')
+            with self.assertRaisesRegex(ValueError, 'task_declaration_invalid'):
+                declaration([[split]], policy)
+
+    def test_custom_roles_migration_and_descriptive_stage_text(self):
+        from _task_admission import task_type
+        config = json.loads((ROOT/'workflow/task-types.json').read_text())
+        config['types']['pull-request'].pop('participants')
+        with self.assertRaisesRegex(ValueError, 'task_roles_missing'):
+            task_type(config, 'pull-request', 1)
+        # A project cannot replace instructions in the protected built-in contract.
+        config['stages']['evaluate'] = '评价阶段说明可以改写'
+        with self.assertRaisesRegex(ValueError, 'candidate_requires_tool_free_evaluation'):
+            task_type(config, 'model-evaluation', 1)
+
+    def test_admission_settings_validate_only_present_fields(self):
+        config = {'source': 'labels', 'hub_db': '/fixture/hub.db', 'hub_config': '/fixture/hub.json',
+                  'projects': [dict(PROJECT, token_command=['token'], reference_command=['write'],
+                                    reference_root='/fixture/reference')]}
+        d.validate(config)
+        d.validate(dict(config, vault_repository_id=99, installation_commands={'example[bot]': ['audit']}))
+        for changes in ({'vault_repository_id': True}, {'vault_repository_id': 0},
+                        {'installation_commands': []}, {'installation_commands': {'example[bot]': []}},
+                        {'installation_commands': {'example[bot]': ['']}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                d.validate(dict(config, **changes))
+        backend = d.Backend({})
+        backend.content = lambda *a: (_ for _ in ()).throw(PermissionError('private-canary'))
+        with self.assertRaisesRegex(ValueError, 'task_policy_read_failed'):
+            backend.post(self_candidate())
+        backend.content = lambda *a: (_ for _ in ()).throw(d.AdmissionError('task_source_invalid'))
+        with self.assertRaisesRegex(ValueError, 'task_policy_read_failed'):
+            backend.post(self_candidate())
+
+    def test_latest_ticket_orders_comment_and_review_by_publication_time(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        old = {'id': 99999, 'created_at': '2026-12-02T12:00:00Z',
+               'user': {'login': 'owner'}, 'body': '## 任务单\n类型 `pull-request` `version` 1'}
+        review = {'id': 10, 'submitted_at': '2026-12-02T13:00:00Z',
+                  'user': {'login': 'summary'}, 'body':
+                  '类型 `pull-request` `version` 1 是之前的记录。\n'
+                  '```aiwork-summary\n{}\n```\n'
+                  '~~~text\n## 任务单\n类型 `pull-request` `version` 1\n~~~\n'
+                  '## 修改单\n类型 `model-evaluation`\n（`version` 1）'}
+        self.assertEqual(declaration([[old, review]], policy), ('model-evaluation', 1))
+        with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
+            declaration([[old], [old, review]], policy)
+        outsider = dict(review, id=20, user={'login': 'outsider'},
+                        submitted_at='2026-12-02T14:00:00Z')
+        self.assertEqual(declaration([[old, outsider]], policy), ('pull-request', 1))
+        simultaneous = dict(review, submitted_at=old['created_at'])
+        with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
+            declaration([[old, simultaneous]], policy)
+
+    def test_repository_root_request_has_no_trailing_slash(self):
+        backend = d.Backend({})
+        backend.tokens[PROJECT['repo']] = 'fixture'
+        urls = []
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return b'{"id":11}'
+        class Opener:
+            def open(self, request, timeout):
+                urls.append(request.full_url)
+                return Response()
+        backend.open = Opener()
+        self.assertEqual(backend.api(PROJECT, '')['id'], 11)
+        self.assertEqual(urls, ['https://api.github.com/repos/example/project'])
+
+    def test_summary_comment_review_after_record_is_part_of_admission(self):
+        backend = d.Backend({})
+        backend.content = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        issue = {'number': 1, 'user': {'login': 'owner'}, 'body':
+                 '## 任务单\n类型 `pull-request` `version` 1'}
+        pr = {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'}, 'body': ''}
+        backend.api = lambda p, path: pr if path == 'issues/2' else issue
+        review = {'id': 10, 'state': 'COMMENTED', 'submitted_at': '2026-12-02T12:00:00Z',
+                  'user': {'login': 'summary'}, 'body':
+                  '## 独立审核\n```aiwork-summary\n{"next_step":"照单修"}\n```\n'
+                  '## 修改单\n类型 `model-evaluation` `version` 1'}
+        def pages(project, path):
+            if path.endswith('/timeline'):
+                return [{'event': 'cross-referenced', 'source': {'issue': dict(pr,
+                    url='https://api.github.com/repos/example/project/issues/2')}}]
+            if path == 'pulls/2/reviews': return [review]
+            return []
+        backend.pages = pages
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
+                backend.post(self_candidate())
+            command.assert_not_called()
+        # Non-instruction reviews must not replace a trusted modification ticket.
+        review['body'] = review['body'].replace('model-evaluation', 'pull-request')
+        admitted = backend.admission(self_candidate())
+        self.assertEqual(admitted[2][0]['reviews'], [review])
+        review['body'] = review['body'].replace('pull-request', 'model-evaluation')
+        review['user']['login'] = 'outsider'
+        self.assertEqual(backend.admission(self_candidate())[0], issue)
+        admitted = backend.admission(self_candidate())
+        self.assertEqual(admitted[2][0]['reviews'], [review])
+
+    def test_linked_pr_case_and_current_state_are_checked(self):
+        backend = d.Backend({})
+        backend.content = lambda *a: {'owner': 'owner'}
+        source = {'number': 2, 'state': 'open', 'pull_request': {},
+                  'url': 'https://api.github.com/repos/EXAMPLE/PROJECT/issues/2'}
+        # pull_request is normally a nonempty object containing URLs.
+        source['pull_request'] = {'url': 'fixture'}
+        issue = {'number': 1, 'user': {'login': 'owner'}, 'body':
+                 '## 任务单\n类型 `pull-request` `version` 1'}
+        pr = {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'},
+              'user': {'login': 'owner'}, 'body': '## 修改单\n缺声明'}
+        backend.api = lambda p, path: pr if path == 'issues/2' else issue
+        backend.pages = lambda p, path: ([{'event': 'cross-referenced', 'source': {'issue': source}}]
+                                         if path.endswith('/timeline') else [])
+        with self.assertRaisesRegex(ValueError, 'task_declaration_invalid'):
+            backend.admission(self_candidate())
+        pr['state'] = 'closed'
+        self.assertEqual(backend.admission(self_candidate())[0], issue)
+        pr['state'] = 'open'
+        pr.pop('pull_request')
+        self.assertEqual(backend.admission(self_candidate())[0], issue)
+
+    def test_legacy_builder_map_uses_shared_normalizer(self):
+        backend, c = self.protected_backend()
+        policy = backend.content(None, None)
+        policy['builders'] = {'example[bot]': 'openai'}
+        policy.pop('modification_rounds')
+        backend.pages = lambda p, path: [{'id': 1, 'user': {'login': 'owner'},
+            'body': '## 任务单\n类型 `model-evaluation` `version` 1'}] if path.endswith('/comments') else []
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11], 'total_count': 1}
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            self.assertEqual(backend.admission(c)[0]['number'], 1)
+        c['event']['label']['name'] = TASK
+        c['project']['executor_login'] = 'example[bot]'
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            self.assertEqual(backend.admission(c)[0]['number'], 1)
+
+    def test_rejected_task_does_not_reserve_capacity_or_block_other_tasks(self):
+        for rejection in ('task_declaration_missing', 'installation_check_failed'):
+            for limit in (1, 2):
+                rows = [item(n, [event(n)]) for n in (1, 2)]
+                class Fake:
+                    posted = []
+                    def observe(self, s): return rows
+                    def busy(self): return set()
+                    def accepted(self, c): return c['subject'] in self.posted
+                    def prepare(self, c):
+                        if c['issue']['number'] == 1: raise d.AdmissionError(rejection)
+                        return self.post
+                    def post(self, c): self.posted.append(c['subject'])
+                backend = Fake()
+                with self.subTest(reason=rejection, limit=limit), tempfile.TemporaryDirectory() as td:
+                    folder = Path(td)
+                    with patch.object(d._family_availability, 'active', return_value={}):
+                        record = d.poll({'max_active': limit}, folder, backend=backend)
+                    saved = json.loads((folder/d.FILES['state']).read_text())
+                    self.assertFalse(record['ok'])
+                    self.assertEqual(record['errors'][0]['reason'], rejection)
+                    decisions = [(entry['subject'], entry.get('event_id')) for entry in record['decisions']]
+                    self.assertEqual(len(decisions), len(set(decisions)))
+                    self.assertFalse(any(entry['reason'] == d.Reason.ACTIVE_OBSERVATION_MISSING
+                                         for entry in record['decisions']))
+                    self.assertEqual(backend.posted, [d.subject(rows[1])])
+                    self.assertEqual(saved['pending'], {})
+                    self.assertNotIn(d.subject(rows[0]), saved['active'])
+                    self.assertNotIn(d.event_key(PROJECT['repo'], 1), saved['sent'])
+                    # Neither close, unlabel nor owner stop can leave a rejected slot.
+                    for mode in ('closed', 'unlabeled', 'stopped'):
+                        changed = copy.deepcopy(rows)
+                        if mode == 'closed': changed[0]['issue']['state'] = 'closed'
+                        if mode == 'unlabeled':
+                            changed[0]['issue']['labels'] = []
+                            changed[0]['events'].append(event(3, 'unlabeled'))
+                        stops = {d.subject(rows[0])} if mode == 'stopped' else set()
+                        planned = d.plan(changed, saved, set(), stops, limit)
+                        self.assertNotIn(d.subject(rows[0]), planned['state']['active'])
+                    # Corrected ticket plus a new trusted label event can retry normally.
+                    backend.prepare = lambda c: backend.post
+                    rows[0]['events'].extend([event(3, 'unlabeled'), event(4)])
+                    rows[1]['issue']['state'] = 'closed'
+                    with patch.object(d._family_availability, 'active', return_value={}):
+                        self.assertTrue(d.poll({'max_active': limit}, folder, backend=backend)['ok'])
+                    self.assertEqual(backend.posted, [d.subject(rows[1]), d.subject(rows[0])])
+
+    def test_rejected_continuation_keeps_observation_and_single_decisions(self):
+        rows = [item(1, [event(1), event(3, label=FIX)], labels=(TASK, FIX)),
+                item(2, [event(4)])]
+        prior = d.upgraded(state())
+        prior['active'][d.subject(rows[0])] = {'subject': d.subject(rows[0]), 'event_id': 1}
+        prior['sent'].append(d.event_key(PROJECT['repo'], 1))
+        class Fake:
+            posted = set()
+            def observe(self, s): return rows
+            def busy(self): return set()
+            def accepted(self, c): return c['key'] in self.posted
+            def prepare(self, c):
+                if c['issue']['number'] == 1: raise d.AdmissionError('task_declaration_missing')
+                return self.post
+            def post(self, c): self.posted.add(c['key'])
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            d.atomic(folder/d.FILES['state'], prior)
+            with patch.object(d._family_availability, 'active', return_value={}):
+                record = d.poll({'max_active': 2}, folder, backend=Fake())
+            decisions = record['decisions']
+            self.assertFalse(any(e['reason'] == d.Reason.ACTIVE_OBSERVATION_MISSING for e in decisions))
+            keys = [(e['subject'], e.get('event_id')) for e in decisions]
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertTrue(any(e['reason'] == d.Reason.ADMISSION_REJECTED for e in decisions))
+            self.assertIn(d.event_key(PROJECT['repo'], 4),
+                          json.loads((folder/d.FILES['state']).read_text())['sent'])
+
+    def protected_backend(self):
+        backend = d.Backend({'vault_repository_id': 99,
+                             'installation_commands': {'example[bot]': ['audit']}})
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'},
+                  'builders': {'example[bot]': {'family': 'openai', 'role': 'build-fixture'}}}
+        backend.content = lambda *a: policy
+        ticket = {'id': 1, 'user': {'login': 'builder'}, 'body':
+                  '## 任务单\n类型 `model-evaluation`（任务类型定义 `version` 1）'}
+        backend.api = lambda *a: {'id': 11, 'number': 1, 'user': {'login': 'owner'}, 'body': ''}
+        backend.pages = lambda p, path: [ticket] if path.endswith('/comments') else []
+        c = self_candidate()
+        c['event']['label']['name'] = 'aiwork:task:openai'
+        return backend, c
+
+    def test_real_post_checks_protected_role_before_any_delivery(self):
+        backend, c = self.protected_backend()
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11], 'total_count': 1}
+        for outcome, reason in ((dict(good, repository_ids=[99]), 'installation_has_vault_access'),
+                                (dict(good, total_count=2), 'installation_list_incomplete'),
+                                (dict(good, repository_selection='all'), 'installation_all_repositories')):
+            with self.subTest(reason=reason), patch.object(d, 'command', return_value=json.dumps(outcome)) as cmd:
+                with self.assertRaisesRegex(ValueError, reason): backend.post(c)
+                self.assertEqual(cmd.call_args_list, [unittest.mock.call(['audit'])])
+        with patch.object(d, 'command', side_effect=TimeoutError('private-canary')):
+            with self.assertRaisesRegex(ValueError, 'installation_check_failed'): backend.post(c)
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            self.assertEqual(backend.admission(c)[0]['number'], 1)
+        backend.config.pop('installation_commands')
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'installation_command_missing'): backend.post(c)
+            command.assert_not_called()
+        backend.config.pop('vault_repository_id')
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            with self.assertRaisesRegex(ValueError, 'vault_setting_missing'): backend.post(c)
+
+    def test_protected_success_reaches_reference_and_hub_after_audit(self):
+        backend, c = self.protected_backend()
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11], 'total_count': 1}
+        actions = []
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self): return b'{}'
+        class Opener:
+            def open(self, request, timeout):
+                actions.append('hub')
+                return Response()
+        backend.open = Opener()
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td)/'hub.json'
+            config.write_text(json.dumps({'url': 'http://127.0.0.1:1', 'source': {'key': 'fixture'}}))
+            backend.config.update(hub_config=str(config), source='labels')
+            c['project'].update(reference_root='/reference', reference_command=['writer'])
+            def command(argv, payload=None):
+                actions.append(argv[0])
+                return json.dumps(good) if argv == ['audit'] else ''
+            with patch.object(d, 'command', side_effect=command):
+                backend.post(c)
+        self.assertEqual(actions, ['audit', 'writer', 'hub'])
+
+    def test_retry_rechecks_instead_of_trusting_persisted_candidate(self):
+        backend, c = self.protected_backend()
+        backend.accepted = lambda c: False
+        with tempfile.TemporaryDirectory() as td, patch.object(d, 'command',
+                return_value=json.dumps({'login': 'example[bot]', 'repository_selection': 'all'})):
+            with self.assertRaisesRegex(ValueError, 'installation_all_repositories'):
+                d.deliver(Path(td), state(), c, backend.post, backend.accepted, backend.prepare)
+            self.assertFalse((Path(td)/d.FILES['state']).exists())
+            # A genuinely ambiguous historical attempt must still retain its outbox.
+            prior = d.upgraded(state())
+            prior['pending'][c['subject']] = c
+            prior['active'][c['subject']] = {'subject': c['subject'], 'event_id': c['event']['id']}
+            d.atomic(Path(td)/d.FILES['state'], prior)
+            with self.assertRaisesRegex(ValueError, 'installation_all_repositories'):
+                d.deliver(Path(td), prior, c, backend.post, backend.accepted, backend.prepare)
+            self.assertEqual(json.loads((Path(td)/d.FILES['state']).read_text()), prior)
+
+    def test_installation_audit_paginates_without_repository_scope_or_names(self):
+        import types
+        module = types.ModuleType('installation_audit_fixture')
+        source = (ROOT/'bin/gh-app-token').read_text().split("<<'PY_INSTALLATION_AUDIT'\n", 1)[1].split('\nPY_INSTALLATION_AUDIT', 1)[0]
+        exec(compile(source, 'gh-app-token:installation-audit', 'exec'), module.__dict__)
+        audit = module.audit
+        calls = []
+        def request(method, path, token, data=None):
+            calls.append((method, path, data))
+            if path == '/app': return {'id': 7, 'slug': 'example'}
+            if path == '/app/installations/8':
+                return {'id': 8, 'app_id': 7, 'repository_selection': 'selected', 'suspended_at': None}
+            if path.endswith('/access_tokens'):
+                return {'token': 'fixture', 'permissions': {'metadata': 'read'}}
+            if path.startswith('/installation/repositories'):
+                return {'total_count': 101, 'repositories': [dict(id=i) for i in
+                    (range(1,101) if path.endswith('page=1') else [101])]}
+            if method == 'DELETE': return None
+            self.fail(path)
+        report = audit('8', '7', 'fixture-jwt', request)
+        self.assertEqual(len(report['repository_ids']), 101)
+        self.assertEqual([c[2] for c in calls if c[0] == 'POST'], [{'permissions': {'metadata': 'read'}}] * 2)
+        self.assertEqual(calls[-1][:2], ('DELETE', '/installation/token'))
+        self.assertNotIn('fixture', json.dumps(report))
+
 class Admission(unittest.TestCase):
     def plan(self, items, s=None, busy=(), stops=(), **kwargs):
         return d.plan(items,s or state(),set(busy),set(stops),**kwargs)
@@ -713,14 +1089,19 @@ class Orchestration(unittest.TestCase):
             config.write_text(json.dumps({'url':'http://127.0.0.1:3350','source':{'key':'fixture'}}))
             backend=d.Backend({'hub_config':str(config)})
             backend.pages=lambda *args:[]
+            related = [{'pull_request': {'number': 2}, 'comments': [], 'reviews': [{'body': 'fixture'}]}]
+            backend.admission=lambda c:(c['issue'], [], related)
             c=self_candidate();c['project'].update(reference_root='/reference',reference_command=['writer'])
             actions=[]
             class Opener:
                 def open(self,req,timeout):
                     payload=json.loads(req.data);actions.append(payload['id']);return Response()
             backend.open=Opener()
-            with patch.object(d,'command',side_effect=lambda argv,payload:actions.append(payload['path'])):
+            references = []
+            with patch.object(d,'command',side_effect=lambda argv,payload:(
+                    references.append(payload['data']), actions.append(payload['path']))):
                 backend.post(c)
+            self.assertEqual(references[0]['pull_requests'], related)
             self.assertEqual(actions,['/reference/'+d.issue_path(1)+'/'+d.REFERENCE_LABEL_PREFIX+'1'+d.REFERENCE_SUFFIX,d.event_key(PROJECT['repo'],1)])
 
 
