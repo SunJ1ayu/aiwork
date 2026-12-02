@@ -12,7 +12,7 @@
 
 ## 一个任务的走法
 
-先从可信任务单读取任务类型；未写类型的旧单按 `pull-request` 处理。项目选用的类型、环节组合、可见输入、产出、验收和停的条件只在 [任务类型定义](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-types.json) 定义，读取与项目选用方法见 [任务类型入口](https://github.com/SunJ1ayu/aiwork/blob/main/docs/task-types.md)。执行方先读本轮类型，不把下面 PR 型流程套到其他类型；派活宿主和中台的标签准入及容量仍按原入口。
+先从可信任务单读取任务类型；声明格式与旧单处理见 [派单格式](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/skills/delegate/SKILL.md#按类型写单)。项目选用的类型、环节组合、可见输入、产出、验收和停的条件只在 [任务类型定义](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-types.json) 定义，读取与项目选用方法见 [任务类型入口](https://github.com/SunJ1ayu/aiwork/blob/main/docs/task-types.md)。执行方先读本轮类型，不把下面 PR 型流程套到其他类型；派活宿主和中台的标签准入及容量仍按原入口。
 
 跨任务的组合、记录与续接见[多步任务计划](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-plans.md)。
 

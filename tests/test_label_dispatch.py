@@ -61,6 +61,83 @@ class TaskSafety(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 installation_safe(dict(good, **changes), 'example[bot]', 99)
 
+    def test_declaration_trust_latest_and_conflicts(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        def ticket(i, kind='pull-request', login='summary', tail=''):
+            return {'id': i, 'user': {'login': login}, 'body':
+                '## 任务单\n类型 `' + kind + '`（[任务类型定义](https://example.invalid) `version` 1）。' + tail}
+        self.assertEqual(declaration([[ticket(1), ticket(2, login='outsider')]], policy), ('pull-request', 1))
+        for carriers in ([[]], [[ticket(1), dict(ticket(2), body='## 修改单\n无类型')]],
+                         [[ticket(1)], [ticket(2, 'model-evaluation')]],
+                         [[ticket(1, tail=' 类型 `model-evaluation` `version` 1')]]):
+            with self.subTest(carriers=carriers), self.assertRaises(ValueError):
+                declaration(carriers, policy)
+
+    def protected_backend(self):
+        backend = d.Backend({'vault_repository_id': 99,
+                             'installation_commands': {'example[bot]': ['audit']}})
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'},
+                  'builders': {'example[bot]': {'family': 'openai'}}}
+        backend.content = lambda *a: policy
+        ticket = {'id': 1, 'user': {'login': 'builder'}, 'body':
+                  '## 任务单\n类型 `model-evaluation`（任务类型定义 `version` 1）'}
+        backend.api = lambda *a: {'number': 1, 'user': {'login': 'owner'}, 'body': ''}
+        backend.pages = lambda p, path: [ticket] if path.endswith('/comments') else []
+        c = self_candidate()
+        c['event']['label']['name'] = 'aiwork:task:openai'
+        return backend, c
+
+    def test_real_post_checks_protected_role_before_any_delivery(self):
+        backend, c = self.protected_backend()
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11], 'total_count': 1}
+        for outcome, reason in ((dict(good, repository_ids=[99]), 'installation_has_vault_access'),
+                                (dict(good, total_count=2), 'installation_list_incomplete'),
+                                (dict(good, repository_selection='all'), 'installation_all_repositories')):
+            with self.subTest(reason=reason), patch.object(d, 'command', return_value=json.dumps(outcome)) as cmd:
+                with self.assertRaisesRegex(ValueError, reason): backend.post(c)
+                self.assertEqual(cmd.call_args_list, [unittest.mock.call(['audit'])])
+        with patch.object(d, 'command', side_effect=TimeoutError('private-canary')):
+            with self.assertRaisesRegex(ValueError, 'installation_check_failed'): backend.post(c)
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            self.assertEqual(backend.admission(c)[0]['number'], 1)
+        backend.config.pop('vault_repository_id')
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            with self.assertRaisesRegex(ValueError, 'installation_check_failed'): backend.post(c)
+
+    def test_retry_rechecks_instead_of_trusting_persisted_candidate(self):
+        backend, c = self.protected_backend()
+        backend.accepted = lambda c: False
+        with tempfile.TemporaryDirectory() as td, patch.object(d, 'command',
+                return_value=json.dumps({'login': 'example[bot]', 'repository_selection': 'all'})):
+            with self.assertRaisesRegex(ValueError, 'installation_all_repositories'):
+                d.deliver(Path(td), state(), c, backend.post, backend.accepted)
+            saved = json.loads((Path(td)/d.FILES['state']).read_text())
+            self.assertIn(c['subject'], saved['pending'])
+            self.assertNotIn(c['key'], saved['sent'])
+
+    def test_installation_audit_paginates_without_repository_scope_or_names(self):
+        from _installation_audit import audit
+        calls = []
+        def request(method, path, token, data=None):
+            calls.append((method, path, data))
+            if path == '/app': return {'id': 7, 'slug': 'example'}
+            if path == '/app/installations/8':
+                return {'id': 8, 'app_id': 7, 'repository_selection': 'selected', 'suspended_at': None}
+            if path.endswith('/access_tokens'):
+                return {'token': 'fixture', 'permissions': {'metadata': 'read'}}
+            if path.startswith('/installation/repositories'):
+                return {'total_count': 101, 'repositories': [dict(id=i) for i in
+                    (range(1,101) if path.endswith('page=1') else [101])]}
+            if method == 'DELETE': return None
+            self.fail(path)
+        report = audit('8', '7', 'fixture-jwt', request)
+        self.assertEqual(len(report['repository_ids']), 101)
+        self.assertEqual([c[2] for c in calls if c[0] == 'POST'], [{'permissions': {'metadata': 'read'}}])
+        self.assertEqual(calls[-1][:2], ('DELETE', '/installation/token'))
+        self.assertNotIn('fixture', json.dumps(report))
+
 class Admission(unittest.TestCase):
     def plan(self, items, s=None, busy=(), stops=(), **kwargs):
         return d.plan(items,s or state(),set(busy),set(stops),**kwargs)
@@ -742,6 +819,7 @@ class Orchestration(unittest.TestCase):
             config.write_text(json.dumps({'url':'http://127.0.0.1:3350','source':{'key':'fixture'}}))
             backend=d.Backend({'hub_config':str(config)})
             backend.pages=lambda *args:[]
+            backend.admission=lambda c:(c['issue'], [])
             c=self_candidate();c['project'].update(reference_root='/reference',reference_command=['writer'])
             actions=[]
             class Opener:

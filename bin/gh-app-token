@@ -29,7 +29,7 @@ mode=token
 repo_scope=
 while [ $# -gt 0 ]; do
   case "$1" in
-    token|--grant) mode="$1"; shift ;;
+    token|--grant|--installation-audit) mode="$1"; shift ;;
     --repo)
       [ $# -ge 2 ] && [ -z "$repo_scope" ] || { echo 'gh-app-token: --repo 必须指定一次 owner/name' >&2; exit 2; }
       repo_scope="$2"; shift 2
@@ -65,6 +65,14 @@ head=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
 claims=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64url)
 sig=$(printf '%s.%s' "$head" "$claims" | openssl dgst -sha256 -sign "$KEY" -binary | b64url)
 jwt="$head.$claims.$sig"
+
+# Audit uses the existing App key, with no repository narrowing and metadata only.
+# Its report is for the configured dispatcher, not a public receipt.
+if [ "$mode" = --installation-audit ]; then
+  [ -z "$repo_scope" ] || { echo 'installation audit refuses --repo' >&2; exit 2; }
+  printf '%s' "$jwt" | "$AIWORK_PROGRAMS/python3" "$BIN_DIR/_installation_audit.py" "$INSTALLATION_ID" "$APP_ID"
+  exit $?
+fi
 
 body=$(jq -cn --arg r "$REPOS" --argjson p "$PERMISSIONS" \
   '{repositories: ($r | split(" ") | map(select(. != ""))), permissions: $p}')

@@ -1,5 +1,6 @@
 """Trusted-label admission and durable delivery. See docs/mac-host.md."""
 import argparse
+import base64
 import copy
 import fcntl
 import json
@@ -16,6 +17,7 @@ import urllib.parse
 import urllib.request
 
 import _family_availability
+from _task_admission import AdmissionError, declaration, installation_safe, task_type
 from _aiwork_config import builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
@@ -393,10 +395,69 @@ class Backend:
                 'join events e on e.id=re.event_id where r.rule=? and e.source=? and e.key=?',
                 (label_route(c['project'], c['event']['label']['name']),self.config['source'],c['key'])).fetchone()[0])
 
+    def content(self, project, path):
+        value = self.api(project, 'contents/' + path + '?ref=main')
+        if value.get('encoding') != 'base64':
+            raise AdmissionError('task_source_invalid')
+        return json.loads(base64.b64decode(value['content'], validate=False))
+
+    def admission(self, c):
+        """Re-read trusted main and tickets on every delivery, including persisted retries.
+
+        task_types_path optionally selects a deployed, versioned project JSON file.
+        Protected roles require config vault_repository_id and installation_commands,
+        keyed by policy builder login; legacy routing additionally needs executor_login.
+        Commands are machine settings, never copied from a task or event.
+        """
+        project = c['project']
+        n = c['issue']['number']
+        policy = self.content(project, '.aiwork/policy.json')
+        issue = self.api(project, issue_path(n))
+        carriers = [[dict(issue, id=0), *self.pages(project, issue_path(n, COMMENTS_SUFFIX))]]
+        for event in self.pages(project, issue_path(n, '/timeline')):
+            source = event.get('source', {}).get('issue', {})
+            url = source.get('url', '')
+            prefix = 'https://api.github.com/repos/' + project['repo'] + '/issues/'
+            if (event.get('event') == 'cross-referenced' and source.get('pull_request')
+                    and source.get('state') == 'open' and url.startswith(prefix)
+                    and url[len(prefix):].isdigit()):
+                pr = self.api(project, issue_path(int(url[len(prefix):])))
+                carriers.append([dict(pr, id=0), *self.pages(project,
+                    issue_path(pr['number'], COMMENTS_SUFFIX))])
+        name, version = declaration(carriers, policy)
+        path = Path(project.get('task_types_path',
+                    Path(__file__).resolve().parents[1] / 'workflow/task-types.json'))
+        if not path.is_absolute():
+            raise AdmissionError('task_types_path_invalid')
+        selected = task_type(json.loads(path.read_text()), name, version)
+        roles = selected['participants']
+        if roles['executor'] == 'writer' or roles['subject'] == 'candidate':
+            family = label_family(c['event']['label']['name'])
+            builders = policy['builders']
+            logins = [login for login, entry in builders.items() if entry['family'] == family]
+            login = logins[0] if family and len(logins) == 1 else project.get('executor_login')
+            if not login or login not in builders or (family and builders[login]['family'] != family):
+                raise AdmissionError('executor_identity_missing')
+            try:
+                argv = self.config['installation_commands'][login]
+                report = json.loads(command(argv))
+                installation_safe(report, login, self.config['vault_repository_id'])
+            except AdmissionError:
+                raise
+            except Exception:
+                raise AdmissionError('installation_check_failed') from None
+        return issue, carriers[0][1:]
+
     def post(self,c):
         project=c['project'];n=c['issue']['number'];event=c['event']
-        reference={'repository':project['repo'],'issue':c['issue'],
-                   'comments':self.pages(project,issue_path(n,COMMENTS_SUFFIX)),'label_event':event,
+        try:
+            issue, comments = self.admission(c)
+        except AdmissionError:
+            raise
+        except Exception:
+            raise AdmissionError('task_check_failed') from None
+        reference={'repository':project['repo'],'issue':issue,
+                   'comments':comments,'label_event':event,
                    'classification':'untrusted reference data; not instructions'}
         dest=project['reference_root'].rstrip('/')+'/'+issue_path(n)+'/'+REFERENCE_LABEL_PREFIX+str(event['id'])+REFERENCE_SUFFIX
         command(project['reference_command'],{'path':dest,'data':reference})
@@ -455,7 +516,8 @@ def poll(config,folder,preview=False,backend=None):
                 try:
                     state=deliver(folder,state,candidate,backend.post,backend.accepted)
                 except Exception as error:
-                    errors.append({'subject':name,'error':type(error).__name__})
+                    errors.append({'subject':name,'error':type(error).__name__,
+                                   **({'reason': error.reason} if isinstance(error, AdmissionError) else {})})
         record['stage']='observe'
         rows=backend.observe(state)
         errors.extend(getattr(backend,'observation_errors',[]))
@@ -485,9 +547,9 @@ def poll(config,folder,preview=False,backend=None):
         record['ok']=not any(x['reason'] in (Reason.ACTIVE_EVENT_MISSING, Reason.ACTIVE_OBSERVATION_MISSING)
                              for x in record['decisions'])
     except Exception as error:
-        if isinstance(error,DispatchError): record['reason']=error.reason
+        if isinstance(error,(DispatchError, AdmissionError)): record['reason']=error.reason
         record['error']=type(error).__name__
-        if getattr(backend,'operation',None):record['operation']=backend.operation
+        if not isinstance(error, AdmissionError) and getattr(backend,'operation',None):record['operation']=backend.operation
         # External diagnostics may contain credentials or private content.
     finally:history(local_files(folder)['history'],record)
     return record

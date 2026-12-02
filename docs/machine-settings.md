@@ -71,3 +71,5 @@
 | 虚拟机资源、网络隔离与 AppArmor | 宿主与 guest | 虚拟机内存：业主决定；[本机操作员](../workflow/CLAUDE.md#执行方提问与续接)；网络隔离与 AppArmor：本机操作员 | [安装布局](linux-vm.md#安装布局与版本) | [安装隔离检查](linux-vm.md#1-mac准备-lima再创建全新的实例)、[AppArmor 安装检查](linux-vm.md#评审机-apparmor-安装检查) |
 | 关卡策略、定时重算与抽查 | 项目仓库与 GitHub 运行环境 | 关卡策略由业主批准；定时重算由本机操作员部署；合并后抽查由汇总办理 | [关卡接入](../gate/README.md#新项目接入)、[定时重算](../gate/README.md#定时重算门铃漏响时的补救) | [首次部署验收](../gate/README.md#首次部署验收shadow检查名-aiwork-gate-shadow只报不拦)、[合并后抽查](../workflow/skills/patrol/SKILL.md#合并后抽查) |
 | 无工具模型测评设置、套件与基线 | 执行环境仓库外配置 | 业主选模型并批准费用；本机操作员准备设置、套件与基线 | [测评类型入口](task-types.md#固定套件测评入口) | [测评接线与真单验收](task-types.md#合并后的接线与真单验收) |
+
+| 受限角色派单的保险箱标识、安装核对命令、旧标签执行方绑定与项目类型文件 | 派活来源仓库外 JSON 设置 | 本机操作员部署既有入口；涉及权限或钥匙须业主决定 | [派单设置定义](../bin/_label_dispatch.py)、[安装核对入口](../bin/_installation_audit.py) | [受限角色派单验收](mac-host.md#受限角色派单验收) |
