@@ -21,6 +21,10 @@ def audit(installation_id, app_id, jwt, request):
     app = request('GET', '/app', jwt)
     if str(app['id']) != app_id:
         raise ValueError('app_invalid')
+    if installation['repository_selection'] != 'selected':
+        return {'login': app['slug'] + '[bot]',
+                'repository_selection': installation['repository_selection'],
+                'repository_ids': [], 'total_count': 0}
     # Omit repositories/repository_ids: GitHub must grant the entire installation.
     grant = request('POST', '/app/installations/' + installation_id + '/access_tokens',
                     jwt, {'permissions': {'metadata': 'read'}})
@@ -66,6 +70,7 @@ def main():
         req = urllib.request.Request('https://api.github.com' + path,
             data=None if data is None else json.dumps(data).encode(), method=method,
             headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/vnd.github+json',
+                     'Content-Type': 'application/json',
                      'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'aiwork-installation-audit'})
         with opener.open(req, timeout=30) as response:
             raw = response.read(8 * 1024 * 1024 + 1)
