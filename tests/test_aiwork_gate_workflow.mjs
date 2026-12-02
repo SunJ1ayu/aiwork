@@ -109,7 +109,20 @@ function sameDirectoryCalls(file, code) {
   return found;
 }
 
-function binCalledByFramework(framework, readSource = read) {
+function sameDirectoryImports(file, code) {
+  const prefix = file.slice(0, file.lastIndexOf('/') + 1);
+  const found = [];
+  const statements = /^\s*(?:from[ \t]+(\.?[A-Za-z_]\w*)[ \t]+import\b|import[ \t]+([^\n;]+))/gm;
+  for (const match of code.matchAll(statements)) {
+    const modules = match[1] ? [match[1]] : match[2].split(',')
+      .map(part => /^\s*([A-Za-z_]\w*)/.exec(part)?.[1]).filter(Boolean);
+    found.push(...modules.map(module => prefix + module.replace(/^\./, '') + '.py'));
+  }
+  return found;
+}
+
+function binCalledByFramework(framework, readSource = read,
+    isFile = path => exists(path) && statSync(new URL(path, ROOT)).isFile()) {
   const found = new Set();
   const visited = new Set(framework);
   const pending = [...framework];
@@ -118,9 +131,10 @@ function binCalledByFramework(framework, readSource = read) {
     const references = [
       ...[...code.matchAll(/\bbin\/[A-Za-z0-9_.-]+/g)].map((match) => match[0]),
       ...sameDirectoryCalls(file, code),
+      ...sameDirectoryImports(file, code),
     ];
     for (const path of references) {
-      if (!exists(path) || !statSync(new URL(path, ROOT)).isFile()) continue;
+      if (!isFile(path)) continue;
       if (path.startsWith("bin/")) found.add(path);
       if (!visited.has(path)) {
         visited.add(path);
@@ -402,13 +416,12 @@ function isolationChain(readSource = read, files = tracked('.')) {
     for (const path of candidates) {
       const leaf=path.slice(path.lastIndexOf('/')+1);
       const escaped=leaf.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-      const module=leaf.endsWith('.py')?leaf.slice(0,-3):null;
       const directory=path.split('/')[0];
       if (new RegExp('(?:\\$[^\\s"\'`]*|\\$\\([^\\n]*\\))/'+escaped+'(?=[\\s"\'`)};]|$)').test(source) ||
           new RegExp('/\\s*["\']'+escaped+'["\']').test(source) ||
           new RegExp('(?:with_name|joinpath)\\(\\s*["\']'+escaped+'["\']').test(source) ||
           new RegExp('(?:\\.\\.?|bin)/'+escaped+'["\']').test(source) ||
-          (module && new RegExp('\\b(?:from|import)\\s+[^\\n]*?\\b'+module+'\\b').test(source)) ||
+          sameDirectoryImports(file, source).includes(path) ||
           (directory!=='bin' && source.includes('../'+directory))) {
         if (!visited.has(path)) pending.push(path);
       }
@@ -450,14 +463,36 @@ test('隔离依赖推导支持相对模块、Path 辅助和并列导入，不把
 });
 
 // Dispatch policy authorizes work from repository events, just as release tooling authorizes writes.
+function dispatchDependencies(readSource = read, isFile = undefined) {
+  return ['bin/label-dispatch', ...binCalledByFramework(['bin/label-dispatch'], readSource, isFile)];
+}
+function missingDispatchProtection(current = policy(), readSource = read, isFile = undefined) {
+  return dispatchDependencies(readSource, isFile)
+    .filter(path => !matchAny(current.high, path) && !matchAny(current.judging_surface, path));
+}
+
+test("新增 Python 导入模块没有保护时覆盖检查变红", () => {
+  const fresh = 'bin/_fresh_admission_guard.py';
+  for (const statement of ['import _fresh_admission_guard',
+      'import os, _fresh_admission_guard as guard',
+      'from _fresh_admission_guard import check',
+      'from ._fresh_admission_guard import check']) {
+    const readSource = file => file === 'bin/_label_dispatch.py' ? read(file) + '\n' + statement :
+        file === fresh ? '' : read(file);
+    const isFile = path => path === fresh || (exists(path) && statSync(new URL(path, ROOT)).isFile());
+    const paths = dispatchDependencies(readSource, isFile);
+    assert.ok(paths.includes(fresh), statement);
+    const current = policy();
+    const missing = missingDispatchProtection(current, readSource, isFile);
+    assert.ok(missing.includes(fresh), '未登记的新依赖必须使保护检查失败');
+  }
+});
+
 test("决定谁能指挥执行方的派活入口和实现纳入保护", () => {
   const current = policy();
-  const paths = binCalledByFramework(["bin/label-dispatch"]);
-  paths.push("bin/label-dispatch");
+  const paths = dispatchDependencies();
   assert.ok(paths.some(path => path.endsWith(".py")), "launcher script dependency must be discovered");
-  for (const path of paths) {
-    assert.ok(matchAny(current.high, path) || matchAny(current.judging_surface, path), path);
-  }
+  assert.deepEqual(missingDispatchProtection(current), []);
 });
 
 

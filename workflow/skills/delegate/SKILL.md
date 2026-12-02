@@ -43,7 +43,7 @@ description: 按任务类型写任务单与写单前规则。
 
 先按任务类型入口读取项目选用的类型。每张单写明类型及配置版本、输入可见范围、产出交到哪里、怎么验收和什么时候停；具体值取自类型定义，任务单只补本次实例，不另抄一份流程。
 
-任务单或修改单须有 Markdown 标题「任务单」或「修改单」，并在一个段落里写且只写一次类型声明：``类型 `pull-request`（任务类型定义 `version` 1）``（类型名、版本取自所选定义，可保留定义链接）。程序解析见 [declaration](https://github.com/SunJ1ayu/aiwork/blob/main/bin/_task_admission.py)。只读取项目 main 策略登记的 owner 与 summary_account 所写的单；每个原任务／关联在办 PR 取最新一张，声明缺失、无法解析、互相冲突、类型不存在或版本对不上均拒绝。旧单不再默认放行，由汇总补写合格任务单后重派。
+任务单与修改单的声明格式、可信载体及拒绝条件只按 [declaration 的格式契约](https://github.com/SunJ1ayu/aiwork/blob/main/bin/_task_admission.py)。
 
 写单方把被取代的旧约束清单记在跟踪待办；派每一步时，在【完成标准】写明这一步要删改哪几条，安排在取代它们的同一个 PR 里完成，不留到最后集中整理。执行方的清理要求见 REVIEW-RULES 第一节「被取代的一起删掉」。
 

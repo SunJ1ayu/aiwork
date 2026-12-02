@@ -1,4 +1,6 @@
 """Task declarations and protected-role admission; no task text is executable."""
+import json
+from pathlib import Path
 import re
 
 
@@ -24,37 +26,77 @@ def task_type(config, name, version):
             and participants['executor'] in ('builder', 'evaluator', 'writer')
             and participants['subject'] in ('none', 'candidate'), 'task_roles_invalid')
     if participants['subject'] == 'candidate':
-        # Only the built-in task-run text evaluator can carry the candidate role.
-        # Stage descriptions are documentation, never executable tool configuration.
-        require(name == 'model-evaluation'
-                and selected['stages'] == ['dispatch', 'inspect', 'evaluate', 'compare', 'summary', 'record']
-                and selected['review'] is None,
+        # Candidate execution uses the deployed built-in contract, never a project
+        # override of its stages or instructions. The JSON is the sole definition.
+        builtin = json.loads((Path(__file__).resolve().parents[1] / 'workflow/task-types.json').read_text())
+        expected = builtin['types']['model-evaluation']
+        require(name == 'model-evaluation' and config['version'] == builtin['version']
+                and selected == expected
+                and all(config['stages'].get(stage) == builtin['stages'][stage]
+                        for stage in expected['stages']),
                 'candidate_requires_tool_free_evaluation')
     require(name != 'model-evaluation' or participants == {
         'executor': 'evaluator', 'subject': 'candidate'}, 'task_roles_invalid')
     return selected
 
 
+def unfenced(body):
+    lines = []
+    fence = None
+    for line in body.splitlines():
+        marker = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if fence is None:
+            if marker:
+                fence = marker[1]
+            else:
+                lines.append(line)
+        elif marker and marker[1][0] == fence[0] and len(marker[1]) >= len(fence) and not marker[2].strip():
+            fence = None
+            lines.append('')
+    return '\n'.join(lines)
+
+
 def declaration(carriers, policy):
+    """Machine declaration contract (also the writing format for delegate).
+
+    Use a Markdown heading 任务单 or 修改单 and exactly one paragraph such as:
+    类型 `pull-request`（任务类型定义 `version` 1）
+    The paragraph may wrap and may link to the definition. Fenced records/examples
+    are not tickets. Each carrier is an issue or an associated open PR, including
+    its comments and published COMMENT reviews. Only policy owner and optional
+    modification_rounds.summary_account author tickets. Select the newest ticket
+    per carrier by publication time (IDs break ties only within the same channel);
+    require all carriers' declarations to agree. Missing, malformed or conflicting
+    declarations fail closed; legacy tickets have no implicit default.
+    """
     trusted = {policy['owner'].lower()}
     summary = policy.get('modification_rounds', {}).get('summary_account')
     if summary:
         trusted.add(summary.lower())
     declarations = []
     for entries in carriers:
+        # Ignore fenced summary records and examples before locating the ticket.
+        entries = [dict(e, body=unfenced(e.get('body') or '')) for e in entries]
         tickets = [e for e in entries if (e.get('user') or {}).get('login', '').lower() in trusted
                    and re.search(r'(?m)^#{1,6}\s*(?:任务单|修改单)', e.get('body') or '')]
         if not tickets:
             continue
-        latest = max(tickets, key=lambda e: int(e['id']))
-        body = latest['body']
-        # Match one paragraph, including existing Markdown links to the type definition.
-        paragraphs = re.split(r'\n[ \t]*\n|\n(?=#{1,6}\s)', body)
-        matches = [match for paragraph in paragraphs for match in re.findall(
-            r'类型\s*`([a-z][a-z0-9-]*)`(?:(?!类型\s*`).)*?`version`\s*(\d+)',
-            paragraph, re.S)]
-        require(len(matches) == 1, 'task_declaration_invalid')
-        declarations.append((matches[0][0], int(matches[0][1])))
+        publication = lambda e: e.get('submitted_at') or e.get('created_at') or ''
+        newest = max(map(publication, tickets))
+        latest = [ticket for ticket in tickets if publication(ticket) == newest]
+        # IDs from reviews and issue comments are unrelated counters. If different
+        # channels share a timestamp, require agreement instead of guessing order.
+        if len({bool(ticket.get('submitted_at')) for ticket in latest}) == 1:
+            latest = [max(latest, key=lambda e: int(e['id']))]
+        for ticket in latest:
+            heading = re.search(r'(?m)^#{1,6}\s*(?:任务单|修改单)', ticket['body'])
+            body = ticket['body'][heading.start():]
+            paragraphs = re.split(r'\n[ \t]*\n|\n(?=#{1,6}\s)', body)
+            matches = [match for paragraph in paragraphs for match in re.findall(
+                r'类型\s*`([a-z][a-z0-9-]*)`(?:(?!类型\s*`).)*?`version`\s*(\d+)',
+                paragraph, re.S)]
+            require(len(matches) == 1, 'task_declaration_invalid')
+            declarations.append((matches[0][0], int(matches[0][1])))
     require(declarations, 'task_declaration_missing')
     require(len(set(declarations)) == 1, 'task_declaration_conflict')
     return declarations[0]

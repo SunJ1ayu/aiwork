@@ -52,7 +52,7 @@ print('201')
         return subprocess.run([str(helper or ROOT / "bin/gh-app-token"), role, *args], env=env,
                               capture_output=True, text=True, timeout=10)
 
-    def test_real_shell_installation_audit_fd3_cleanup_and_failure_status(self):
+    def test_real_shell_installation_audit_fd3_revocation_and_failure_status(self):
         # Replace HTTP at Python startup, retaining the real shell, argv and fd3 path.
         mocks = self.root / 'http-fixture'
         mocks.mkdir()

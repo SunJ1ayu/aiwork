@@ -98,9 +98,10 @@ class TaskSafety(unittest.TestCase):
         config['types']['pull-request'].pop('participants')
         with self.assertRaisesRegex(ValueError, 'task_roles_missing'):
             task_type(config, 'pull-request', 1)
-        # Descriptive stage wording does not select or enable tools in task-run.
+        # A project cannot replace instructions in the protected built-in contract.
         config['stages']['evaluate'] = '评价阶段说明可以改写'
-        self.assertEqual(task_type(config, 'model-evaluation', 1)['participants']['subject'], 'candidate')
+        with self.assertRaisesRegex(ValueError, 'candidate_requires_tool_free_evaluation'):
+            task_type(config, 'model-evaluation', 1)
 
     def test_admission_settings_validate_only_present_fields(self):
         config = {'source': 'labels', 'hub_db': '/fixture/hub.db', 'hub_config': '/fixture/hub.json',
@@ -117,6 +118,78 @@ class TaskSafety(unittest.TestCase):
         backend.content = lambda *a: (_ for _ in ()).throw(PermissionError('private-canary'))
         with self.assertRaisesRegex(ValueError, 'task_policy_read_failed'):
             backend.post(self_candidate())
+        backend.content = lambda *a: (_ for _ in ()).throw(d.AdmissionError('task_source_invalid'))
+        with self.assertRaisesRegex(ValueError, 'task_policy_read_failed'):
+            backend.post(self_candidate())
+
+    def test_latest_ticket_orders_comment_and_review_by_publication_time(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        old = {'id': 99999, 'created_at': '2026-12-02T12:00:00Z',
+               'user': {'login': 'owner'}, 'body': '## 任务单\n类型 `pull-request` `version` 1'}
+        review = {'id': 10, 'submitted_at': '2026-12-02T13:00:00Z',
+                  'user': {'login': 'summary'}, 'body':
+                  '类型 `pull-request` `version` 1 是之前的记录。\n'
+                  '```aiwork-summary\n{}\n```\n'
+                  '~~~text\n## 任务单\n类型 `pull-request` `version` 1\n~~~\n'
+                  '## 修改单\n类型 `model-evaluation`\n（`version` 1）'}
+        self.assertEqual(declaration([[old, review]], policy), ('model-evaluation', 1))
+        with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
+            declaration([[old], [old, review]], policy)
+        outsider = dict(review, id=20, user={'login': 'outsider'},
+                        submitted_at='2026-12-02T14:00:00Z')
+        self.assertEqual(declaration([[old, outsider]], policy), ('pull-request', 1))
+        simultaneous = dict(review, submitted_at=old['created_at'])
+        with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
+            declaration([[old, simultaneous]], policy)
+
+    def test_repository_root_request_has_no_trailing_slash(self):
+        backend = d.Backend({})
+        backend.tokens[PROJECT['repo']] = 'fixture'
+        urls = []
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *a): pass
+            def read(self): return b'{"id":11}'
+        class Opener:
+            def open(self, request, timeout):
+                urls.append(request.full_url)
+                return Response()
+        backend.open = Opener()
+        self.assertEqual(backend.api(PROJECT, '')['id'], 11)
+        self.assertEqual(urls, ['https://api.github.com/repos/example/project'])
+
+    def test_summary_comment_review_after_record_is_part_of_admission(self):
+        backend = d.Backend({})
+        backend.content = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        issue = {'number': 1, 'user': {'login': 'owner'}, 'body':
+                 '## 任务单\n类型 `pull-request` `version` 1'}
+        pr = {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'}, 'body': ''}
+        backend.api = lambda p, path: pr if path == 'issues/2' else issue
+        review = {'id': 10, 'state': 'COMMENTED', 'submitted_at': '2026-12-02T12:00:00Z',
+                  'user': {'login': 'summary'}, 'body':
+                  '## 独立审核\n```aiwork-summary\n{"next_step":"照单修"}\n```\n'
+                  '## 修改单\n类型 `model-evaluation` `version` 1'}
+        def pages(project, path):
+            if path.endswith('/timeline'):
+                return [{'event': 'cross-referenced', 'source': {'issue': dict(pr,
+                    url='https://api.github.com/repos/example/project/issues/2')}}]
+            if path == 'pulls/2/reviews': return [review]
+            return []
+        backend.pages = pages
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
+                backend.post(self_candidate())
+            command.assert_not_called()
+        # Non-instruction reviews must not replace a trusted modification ticket.
+        review['body'] = review['body'].replace('model-evaluation', 'pull-request')
+        admitted = backend.admission(self_candidate())
+        self.assertEqual(admitted[2][0]['reviews'], [review])
+        review['body'] = review['body'].replace('pull-request', 'model-evaluation')
+        review['user']['login'] = 'outsider'
+        self.assertEqual(backend.admission(self_candidate())[0], issue)
+        admitted = backend.admission(self_candidate())
+        self.assertEqual(admitted[2][0]['reviews'], [review])
 
     def test_linked_pr_case_and_current_state_are_checked(self):
         backend = d.Backend({})
@@ -177,6 +250,10 @@ class TaskSafety(unittest.TestCase):
                     saved = json.loads((folder/d.FILES['state']).read_text())
                     self.assertFalse(record['ok'])
                     self.assertEqual(record['errors'][0]['reason'], rejection)
+                    decisions = [(entry['subject'], entry.get('event_id')) for entry in record['decisions']]
+                    self.assertEqual(len(decisions), len(set(decisions)))
+                    self.assertFalse(any(entry['reason'] == d.Reason.ACTIVE_OBSERVATION_MISSING
+                                         for entry in record['decisions']))
                     self.assertEqual(backend.posted, [d.subject(rows[1])])
                     self.assertEqual(saved['pending'], {})
                     self.assertNotIn(d.subject(rows[0]), saved['active'])
@@ -198,6 +275,34 @@ class TaskSafety(unittest.TestCase):
                     with patch.object(d._family_availability, 'active', return_value={}):
                         self.assertTrue(d.poll({'max_active': limit}, folder, backend=backend)['ok'])
                     self.assertEqual(backend.posted, [d.subject(rows[1]), d.subject(rows[0])])
+
+    def test_rejected_continuation_keeps_observation_and_single_decisions(self):
+        rows = [item(1, [event(1), event(3, label=FIX)], labels=(TASK, FIX)),
+                item(2, [event(4)])]
+        prior = d.upgraded(state())
+        prior['active'][d.subject(rows[0])] = {'subject': d.subject(rows[0]), 'event_id': 1}
+        prior['sent'].append(d.event_key(PROJECT['repo'], 1))
+        class Fake:
+            posted = set()
+            def observe(self, s): return rows
+            def busy(self): return set()
+            def accepted(self, c): return c['key'] in self.posted
+            def prepare(self, c):
+                if c['issue']['number'] == 1: raise d.AdmissionError('task_declaration_missing')
+                return self.post
+            def post(self, c): self.posted.add(c['key'])
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            d.atomic(folder/d.FILES['state'], prior)
+            with patch.object(d._family_availability, 'active', return_value={}):
+                record = d.poll({'max_active': 2}, folder, backend=Fake())
+            decisions = record['decisions']
+            self.assertFalse(any(e['reason'] == d.Reason.ACTIVE_OBSERVATION_MISSING for e in decisions))
+            keys = [(e['subject'], e.get('event_id')) for e in decisions]
+            self.assertEqual(len(keys), len(set(keys)))
+            self.assertTrue(any(e['reason'] == d.Reason.ADMISSION_REJECTED for e in decisions))
+            self.assertIn(d.event_key(PROJECT['repo'], 4),
+                          json.loads((folder/d.FILES['state']).read_text())['sent'])
 
     def protected_backend(self):
         backend = d.Backend({'vault_repository_id': 99,
@@ -227,6 +332,10 @@ class TaskSafety(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'installation_check_failed'): backend.post(c)
         with patch.object(d, 'command', return_value=json.dumps(good)):
             self.assertEqual(backend.admission(c)[0]['number'], 1)
+        backend.config.pop('installation_commands')
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'installation_command_missing'): backend.post(c)
+            command.assert_not_called()
         backend.config.pop('vault_repository_id')
         with patch.object(d, 'command', return_value=json.dumps(good)):
             with self.assertRaisesRegex(ValueError, 'vault_setting_missing'): backend.post(c)
@@ -980,15 +1089,19 @@ class Orchestration(unittest.TestCase):
             config.write_text(json.dumps({'url':'http://127.0.0.1:3350','source':{'key':'fixture'}}))
             backend=d.Backend({'hub_config':str(config)})
             backend.pages=lambda *args:[]
-            backend.admission=lambda c:(c['issue'], [])
+            related = [{'pull_request': {'number': 2}, 'comments': [], 'reviews': [{'body': 'fixture'}]}]
+            backend.admission=lambda c:(c['issue'], [], related)
             c=self_candidate();c['project'].update(reference_root='/reference',reference_command=['writer'])
             actions=[]
             class Opener:
                 def open(self,req,timeout):
                     payload=json.loads(req.data);actions.append(payload['id']);return Response()
             backend.open=Opener()
-            with patch.object(d,'command',side_effect=lambda argv,payload:actions.append(payload['path'])):
+            references = []
+            with patch.object(d,'command',side_effect=lambda argv,payload:(
+                    references.append(payload['data']), actions.append(payload['path']))):
                 backend.post(c)
+            self.assertEqual(references[0]['pull_requests'], related)
             self.assertEqual(actions,['/reference/'+d.issue_path(1)+'/'+d.REFERENCE_LABEL_PREFIX+'1'+d.REFERENCE_SUFFIX,d.event_key(PROJECT['repo'],1)])
 
 
