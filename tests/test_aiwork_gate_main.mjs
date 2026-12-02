@@ -467,14 +467,15 @@ test("整机:App 发不出占位时旧 success 可能保留，但本轮不读事
 });
 
 
-function runDispatchBridge(apiUrl, builderFamily='openai', extraEnv={}) {
+function runDispatchBridge(apiUrl, extraEnv={}) {
   return new Promise(resolve=>{
     const child=spawn(process.execPath,[new URL('../bin/_review_dispatch.mjs',import.meta.url).pathname], {
       timeout:5000,env:{PATH:process.env.PATH,GITHUB_API_URL:apiUrl,GH_TOKEN:'read_token',...extraEnv},
     });
     let out='',err='';child.stdout.on('data',chunk=>out+=chunk);child.stderr.on('data',chunk=>err+=chunk);
     child.on('close',code=>resolve({code,out,err}));
-    child.stdin.end(JSON.stringify({repository:'o/r',number:10,builder_family:builderFamily}));
+    // 输入只有仓库和 PR 号；作者家族由关卡从推送记录认定，不收执行方自报。
+    child.stdin.end(JSON.stringify({repository:'o/r',number:10}));
   });
 }
 function dispatchReview(family, verdict='PASS', id=1, completeness='complete') {
@@ -498,7 +499,7 @@ test('派发桥真跑共享 GitHub 读取、默认分支策略、分页和关卡
     assert.equal(state.minimum_met,false,'同家族两条不填两家底线');
     assert.deepEqual(state.pass_families,['deepseek']);
     assert.deepEqual(state.reviewed_families,['deepseek','moonshot']);
-    assert.deepEqual(state.excluded.sort(),['anthropic','openai']);
+    assert.deepEqual(state.excluded.sort(),['anthropic'],'排除清单只含关卡认定的作者家族');
     assert.equal(state.missing_target,1,'「还差几家」按合格 PASS 算：BLOCK 交卷不占目标位');
     assert.equal(state.target_met,false);
     assert.ok(gh.log.some(r=>r.url.endsWith('ref=develop')));
@@ -516,13 +517,25 @@ test('派发桥的作者排除跟随关卡，已知作者与 UNKNOWN 都从关�
       const result=await runDispatchBridge(gh.url);assert.equal(result.code,0,result.err);
       const state=JSON.parse(result.out);
       assert.deepEqual(state.pass_families,actorLogin==='SunJ1ayuBoT'?['deepseek','openai']:['openai']);
-      assert.ok(state.excluded.includes('anthropic'));assert.ok(state.excluded.includes('openai'));
-      assert.equal(state.excluded.includes('deepseek'),actorLogin!=='SunJ1ayuBoT');
+      assert.deepEqual(state.excluded.sort(),actorLogin==='SunJ1ayuBoT'?['anthropic']:['anthropic','deepseek'],
+        '排除清单只含关卡认定的作者家族');
       assert.equal(state.minimum_met,true);
     } finally {gh.server.close();}
   }
 });
-test('执行方已有 PASS 时派发记录保留真关卡结论，只跳过执行方派腿',async()=>{
+test('派发桥不收执行方自报家族，排除清单只用关卡给的',async()=>{
+  // 桥的输入里没有 builder_family（作者由关卡从推送记录认定，#245 第 2 条）；
+  // 输出的排除清单就是关卡认定的作者家族，不追加任何执行方自报。
+  const current=dispatchPolicy();
+  const gh=await fakeGitHub({dispatchPolicy:current,actorLogin:'SunJ1ayuBoT',
+    reviews:[dispatchReview('deepseek','PASS',1)]});
+  try {
+    const result=await runDispatchBridge(gh.url);assert.equal(result.code,0,result.err);
+    const state=JSON.parse(result.out);
+    assert.deepEqual(state.excluded,['anthropic'],'排除清单只含关卡认定的作者家族');
+  } finally {gh.server.close();}
+});
+test('执行方已有 PASS 时派发记录保留真关卡结论',async()=>{
   const current=dispatchPolicy();
   const gh=await fakeGitHub({dispatchPolicy:current,actorLogin:'SunJ1ayuBoT',
     reviews:[dispatchReview('openai','PASS',1)]});
@@ -534,7 +547,7 @@ test('执行方已有 PASS 时派发记录保留真关卡结论，只跳过执�
     assert.deepEqual(state.gate,{title:official.title,conclusion:official.conclusion,summary:official.summary});
     assert.deepEqual(state.pass_families,official.review_state.pass_families);
     assert.equal(state.minimum_met,official.review_state.minimum_met);
-    assert.ok(state.excluded.includes('openai'));
+    assert.deepEqual(state.excluded,['anthropic'],'排除清单只含关卡认定的作者家族');
     for (const field of ['reviewed_families','target_met','missing_target','next_step']) {
       assert.deepEqual(state[field],official.review_state[field],field);
     }
@@ -611,7 +624,7 @@ test('派发桥不吞 GraphQL 错误',async()=>{
 test('派发桥实际使用关卡共用的请求超时',async()=>{
   const gh=await fakeGitHub({dispatchPolicy:dispatchPolicy(),pauseAt:'/repos/o/r/pulls/10',onPause:()=>{}});
   try {
-    const result=await runDispatchBridge(gh.url,'openai',{AIWORK_GATE_TIMEOUT_MS:'50'});
+    const result=await runDispatchBridge(gh.url,{AIWORK_GATE_TIMEOUT_MS:'50'});
     assert.notEqual(result.code,0);assert.match(result.err,/Timeout|Abort/i);assert.equal(result.out,'');
   } finally {gh.server.closeAllConnections();gh.server.close();}
 });

@@ -213,7 +213,7 @@ class SettingsTest(unittest.TestCase):
 
     def test_external_review_rejected_before_any_github_access(self):
         (self.config / 'review.env').write_text('location=external\n')
-        for options in (['--auto', '--builder-family', 'openai'], ['--leg', 'subcodex'],
+        for options in (['--auto'], ['--leg', 'subcodex'],
                         ['--retry-publish', 'fixture-run'], ['--dry-run']):
             with self.subTest(options=options):
                 result = subprocess.run([sys.executable, str(ROOT / 'bin/review-pr'), '12',

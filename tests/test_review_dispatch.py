@@ -50,7 +50,7 @@ class DispatchTests(unittest.TestCase):
                 if changed:
                     state['head'] = 'c' * 40
                 return {'ok': True, 'url': 'https://github.com/example/review'}
-        return dispatch(lambda family: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        return dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
 
     def test_parallel_initial_slots_and_replacement_while_other_leg_runs(self):
         import threading
@@ -74,7 +74,7 @@ class DispatchTests(unittest.TestCase):
                 reviewed = state['reviewed_families'] + [leg]
                 result_frame(state, reviewed, reviewed, True, len(reviewed) == 2, 2-len(reviewed))
             return {'ok': True}
-        report = dispatch(lambda _: state.copy(), lambda leg: (leg, None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (leg, None), run)
         self.assertEqual(set(calls), {'a', 'b', 'c'})
         self.assertTrue(report['target_met'])
 
@@ -88,8 +88,8 @@ class DispatchTests(unittest.TestCase):
         def run(leg, *args):
             result_frame(state, ['b'], ['b'], True, True, 0)
             return {'ok': True}
-        report = dispatch(lambda _: state.copy(), lambda leg: ('openai' if leg == 'author' else leg, None),
-                          run, 'openai', shuffle=shuffle, record=lambda value: records.append(value))
+        report = dispatch(lambda: state.copy(), lambda leg: ('openai' if leg == 'author' else leg, None),
+                          run, shuffle=shuffle, record=lambda value: records.append(value))
         self.assertEqual(len(seen), 1)
         self.assertEqual([item[0] for item in seen[0]], ['a', 'b'])
         self.assertEqual(report['draw'], ['b', 'a'])
@@ -111,7 +111,7 @@ class DispatchTests(unittest.TestCase):
                         return outcome
                     result_frame(state, ['b'], ['b'], True, True, 0)
                     return {'ok': True}
-                result = dispatch(lambda _: state.copy(), lambda leg: (leg, None), run, 'openai',
+                result = dispatch(lambda: state.copy(), lambda leg: (leg, None), run,
                                   record=records.append)
                 self.assertEqual(set(calls), {'a', 'b'})
                 self.assertFalse(result['attempts'][0]['confirmed'])
@@ -139,7 +139,7 @@ class DispatchTests(unittest.TestCase):
                              floor, goal, missing)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual(report['draw'], ['a', 'c'])
         self.assertEqual(report['initial'], ['a', 'c'])
         self.assertEqual([a['leg'] for a in report['attempts']], ['a', 'c'])
@@ -161,7 +161,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['b'], ['b'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual(calls, ['a'])
         self.assertEqual(report['draw'], ['a', 'b'])
         self.assertEqual(report['reserve'], ['b'])
@@ -183,7 +183,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual(calls, ['a'])
         self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
         self.assertEqual(report['unavailable'], [entry])
@@ -204,7 +204,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual(calls, ['a'])
         self.assertEqual(report['draw'], ['a'])
         self.assertEqual(report['skipped_unavailable'], [entry])
@@ -222,26 +222,45 @@ class DispatchTests(unittest.TestCase):
             state['unavailable'] = [entry]
             return {'ok': False, 'reason': 'reported failure'}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual(calls, ['a'])
         self.assertEqual(report['reserve'], ['b'])
         self.assertEqual(report['skipped_unavailable'], [entry])
         self.assertEqual(report['unavailable'], [entry])
 
-    def test_builder_family_in_ledger_is_not_a_skipped_family(self):
-        # 执行方家族本来就不进抽选结果和备用顺序，登记里有它也不算
-        # 「因暂不可用跳过」：没因为暂不可用拿掉过它。
-        entry = {'family': 'xiaomi', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
+    def test_exclusion_comes_only_from_the_gate(self):
+        # 排除清单只用关卡从推送记录认定的作者（#245 第 2 条「自报多余且可能
+        # 报错」）：执行方家族没有自报通道、不追加进排除清单，是正常候选照样
+        # 能进抽选和备用顺序；关卡排除的照旧不派。
+        state = view(target=1, order=['a', 'b', 'd'])
+        families = {'a': 'deepseek', 'b': 'xiaomi', 'd': 'openai'}
+        calls = []
+
+        def run(leg, model, head):
+            calls.append(leg)
+            result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
+            return {'ok': True}
+
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
+        self.assertEqual(report['draw'], ['a', 'b'], '执行方家族照样是候选')
+        self.assertEqual(calls, ['a'])
+        self.assertEqual(report['reserve'], ['b'])
+        self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
+
+    def test_excluded_author_family_in_ledger_is_not_a_skipped_family(self):
+        # 关卡排除清单里那家（作者家族）本来就不进抽选结果和备用顺序，登记里
+        # 有它也不算「因暂不可用跳过」：没因为暂不可用拿掉过它。
+        entry = {'family': 'openai', 'state': '暂不可用', 'since': '2026-11-30T00:00:00Z',
                  'expected_recovery': '未知'}
         state = view(target=1, order=['a', 'b'])
         state['unavailable'] = [entry]
-        families = {'a': 'deepseek', 'b': 'moonshot'}
+        families = {'a': 'deepseek', 'b': 'openai'}
 
         def run(leg, model, head):
             result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'xiaomi')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
         self.assertEqual(report['unavailable'], [entry])
         self.assertEqual(report['skipped_unavailable'], [])
@@ -259,7 +278,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['deepseek'], ['moonshot', 'deepseek'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
         self.assertEqual(report['unavailable'], [entry])
         self.assertEqual(report['skipped_unavailable'], [])
@@ -276,7 +295,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['deepseek'], ['deepseek'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
         self.assertEqual(report['unavailable'], [entry])
         self.assertEqual(report['skipped_unavailable'], [])
@@ -301,7 +320,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['deepseek'], ['moonshot', 'deepseek'], True, True, 0)
             return {'ok': True}
 
-        report = dispatch(lambda _: state.copy(), lambda leg: (families[leg], None), run, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (families[leg], None), run)
         self.assertEqual([a['leg'] for a in report['attempts']], ['a'])
         self.assertEqual(report['draw'], ['a'])
         self.assertEqual(report['skipped_unavailable'], [genuine])
@@ -312,7 +331,7 @@ class DispatchTests(unittest.TestCase):
         def fail(_):
             raise OSError('cannot publish draw')
         with self.assertRaisesRegex(OSError, 'publish draw'):
-            dispatch(lambda _: view(), lambda leg: (leg, None), run, 'openai', record=fail)
+            dispatch(lambda: view(), lambda leg: (leg, None), run, record=fail)
         run.assert_not_called()
 
     def test_identification_failure_is_in_public_record_and_does_not_consume_slot(self):
@@ -325,7 +344,7 @@ class DispatchTests(unittest.TestCase):
             result_frame(state, ['a'], ['a'], True, True, 0)
             return {'ok': True}
         records = []
-        report = dispatch(lambda _: state.copy(), identify, run, 'openai', record=records.append)
+        report = dispatch(lambda: state.copy(), identify, run, record=records.append)
         self.assertEqual(records[0]['attempts'][0]['reason'], 'unsupported model')
         self.assertEqual(report['initial'], ['a'])
         self.assertTrue(report['target_met'])
@@ -335,8 +354,8 @@ class DispatchTests(unittest.TestCase):
             state = view(order=['a'])
             result_frame(state, passes, ['deepseek', 'moonshot'], minimum_met, True, 0)
             calls = []
-            result = dispatch(lambda family: state.copy(), lambda leg: ('deepseek', None),
-                              lambda *args: calls.append(args) or {'ok': False}, 'openai')
+            result = dispatch(lambda: state.copy(), lambda leg: ('deepseek', None),
+                              lambda *args: calls.append(args) or {'ok': False})
             self.assertEqual(result['minimum_met'], minimum_met)
             self.assertEqual(calls, [])
 
@@ -344,9 +363,9 @@ class DispatchTests(unittest.TestCase):
         state = view(target=2, order=['a', 'b'])
         result_frame(state, [], ['deepseek'], False, False, 1)
         calls = []
-        result = dispatch(lambda family: state.copy(),
+        result = dispatch(lambda: state.copy(),
                           lambda leg: ({'a': 'deepseek', 'b': 'moonshot'}[leg], None),
-                          lambda leg, *args: calls.append(leg) or {'ok': False, 'reason': 'failure'}, 'openai')
+                          lambda leg, *args: calls.append(leg) or {'ok': False, 'reason': 'failure'})
         self.assertEqual(calls, ['b'])
         self.assertEqual(result['reviewed_families'], ['deepseek'])
 
@@ -396,8 +415,8 @@ class DispatchTests(unittest.TestCase):
                 result_frame(state, passes, reviewed, len(passes) >= 1, len(passes) >= 2,
                              2 - len(passes))
             return {'ok': True, 'url': 'https://github.com/example/review'}
-        result = dispatch(lambda family: state.copy(),
-                          lambda leg: (verdicts[leg][0], None), run, 'openai')
+        result = dispatch(lambda: state.copy(),
+                          lambda leg: (verdicts[leg][0], None), run)
         self.assertEqual(len(calls), 3, 'BLOCK 占满目标位、合格 PASS 不够时仍补派')
         self.assertEqual(set(calls), {'a', 'b', 'c'})
         self.assertEqual(set(result['reviewed_families']), {'deepseek', 'moonshot', 'xiaomi'})
@@ -415,8 +434,8 @@ class DispatchTests(unittest.TestCase):
             self.assertTrue(first_done.wait(2))
             result_frame(state, ['deepseek', 'moonshot'], ['deepseek', 'moonshot'], True, True, 0)
             return {'ok': True, 'url': 'https://github.com/example/review'}
-        result = dispatch(lambda family: state.copy(),
-                          lambda leg: ({'a': 'deepseek', 'b': 'moonshot'}[leg], None), run, 'openai')
+        result = dispatch(lambda: state.copy(),
+                          lambda leg: ({'a': 'deepseek', 'b': 'moonshot'}[leg], None), run)
         self.assertTrue(result['target_met'])
         self.assertEqual(result['missing_target'], 0)
         self.assertFalse(result['attempts'][0]['ok'])
@@ -425,18 +444,18 @@ class DispatchTests(unittest.TestCase):
         state = view(target=3, order=['a', 'b'])
         state.update(finalized=True, minimum_met=False, target_met=False, missing_target=2)
         calls = []
-        report = dispatch(lambda _: state.copy(), lambda leg: (leg, None),
-                          lambda *args: calls.append(args) or {'ok': True}, 'openai')
+        report = dispatch(lambda: state.copy(), lambda leg: (leg, None),
+                          lambda *args: calls.append(args) or {'ok': True})
         self.assertEqual(calls, [])
         self.assertTrue(report['finalized'])
 
     def test_policy_change_stops(self):
         state = view(order=['a', 'b'])
-        def read(family):
+        def read():
             state['policy_sha'] += 'x'
             return state.copy()
         with self.assertRaisesRegex(ValueError, 'policy'):
-            dispatch(read, lambda leg: ('deepseek', None), lambda *args: {'ok': False}, 'openai')
+            dispatch(read, lambda leg: ('deepseek', None), lambda *args: {'ok': False})
 
 
 class PublisherIntegrationTests(unittest.TestCase):
@@ -496,7 +515,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.object(publisher.subprocess, 'run', side_effect=run), \
              patch.dict(os.environ, {'GH_TOKEN': 'not-for-model'}), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(publisher.auto_dispatch('example/repo', 1, 'openai'), 0)
+            self.assertEqual(publisher.auto_dispatch('example/repo', 1), 0)
             failure_publication.assert_not_called()
             report = json.loads(next(Path(directory).glob('*/summary.json')).read_text())
             self.assertTrue(report['minimum_met'])
@@ -520,7 +539,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.dict(os.environ, {'GH_TOKEN': 'not-for-model'}), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(ValueError, 'head_changed'):
-                publisher.auto_dispatch('example/repo', 1, 'openai', expected_head='b' * 40)
+                publisher.auto_dispatch('example/repo', 1, expected_head='b' * 40)
             failure_publication.assert_called_once()
 
     def test_label_merge_before_target_reports_success_without_failure_notice(self):
@@ -545,7 +564,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.object(publisher.subprocess, 'run', side_effect=run), \
              patch.dict(os.environ, {'GH_TOKEN': 'not-for-model'}), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(publisher.auto_dispatch('example/repo', 1, 'openai'), 0)
+            self.assertEqual(publisher.auto_dispatch('example/repo', 1), 0)
             failure_publication.assert_not_called()
             self.assertEqual(calls, [], '已合并后不再启动新的评审腿')
             report = json.loads(next(Path(directory).glob('*/summary.json')).read_text())
@@ -579,7 +598,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.object(publisher.subprocess, 'run', side_effect=run), \
              patch.dict(os.environ, {'GH_TOKEN': 'not-for-model'}), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(publisher.auto_dispatch('example/repo', 1, 'openai'), 0 if complete else 2)
+            self.assertEqual(publisher.auto_dispatch('example/repo', 1), 0 if complete else 2)
             reports = list(Path(directory).glob('*/summary.json'))
             self.assertEqual(len(reports), 1)
             self.assertGreaterEqual(public_record.call_count, 2)
@@ -592,7 +611,7 @@ class PublisherIntegrationTests(unittest.TestCase):
             self.assertEqual(report['pass_families'], ['moonshot'] if complete else [])
             self.assertEqual(report['target_met'], bool(complete))
             self.assertEqual(failure_publication.call_count, 0 if complete else 1)
-            self.assertTrue(all(call.args == ('example/repo', 1, 'openai') for call in read.call_args_list))
+            self.assertTrue(all(call.args == ('example/repo', 1) for call in read.call_args_list))
         command, kwargs = seen[0]
         self.assertEqual(command[-2:], ['--expected-head', 'a' * 40])
         self.assertEqual(kwargs['env']['CURSOR_MODEL'], 'kimi-test')
@@ -630,7 +649,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.object(publisher, 'github', side_effect=api), \
              patch('random.SystemRandom.shuffle', side_effect=lambda items: None), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(publisher.auto_dispatch('example/repo', 1, 'openai'), 0)
+            self.assertEqual(publisher.auto_dispatch('example/repo', 1), 0)
             self.assertEqual(calls, ['subkimi', 'submimo'])
             self.assertEqual(bodies, [])
             self.assertIn('fixture-user@fixture-host', next(Path(directory).glob('*/subkimi.log')).read_text())
@@ -672,7 +691,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.object(publisher, 'github', side_effect=api), \
              patch('random.SystemRandom.shuffle', side_effect=lambda items: None), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-            self.assertEqual(publisher.auto_dispatch('example/repo', 1, 'openai'), 0)
+            self.assertEqual(publisher.auto_dispatch('example/repo', 1), 0)
         self.assertEqual(calls, ['subkimi', 'submimo'])
         self.assertGreaterEqual(len(bodies), 3)
         for body in bodies:
@@ -715,7 +734,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch('random.SystemRandom.shuffle', side_effect=lambda items: None), \
              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             with self.assertRaises(ValueError):
-                publisher.auto_dispatch('example/repo', 1, 'openai')
+                publisher.auto_dispatch('example/repo', 1)
         public = json.loads(bodies[-1].split('```json\n')[1].split('\n```')[0])
         self.assertEqual(calls, ['subkimi'])
         self.assertEqual(public.get('stopped'), 'head_changed')
@@ -730,7 +749,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch.object(publisher, 'program', return_value=Path('/fake/node')), \
              patch.object(publisher.subprocess, 'run', side_effect=subprocess.TimeoutExpired('node', 300)):
             with self.assertRaisesRegex(publisher.ReviewError, 'timed out'):
-                publisher.read_dispatch_state('example/repo', 1, 'openai')
+                publisher.read_dispatch_state('example/repo', 1)
         stderr = io.StringIO()
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(publisher, 'publish_dispatch_failure') as failure_publication, \
@@ -740,7 +759,7 @@ class PublisherIntegrationTests(unittest.TestCase):
              patch('time.sleep'), \
              redirect_stderr(stderr):
             with self.assertRaisesRegex(ValueError, 'state_unavailable'):
-                publisher.auto_dispatch('example/repo', 1, 'openai')
+                publisher.auto_dispatch('example/repo', 1)
             failures = list(Path(directory).glob('*/failure.txt'))
             self.assertEqual(len(failures), 1)
             failure_publication.assert_called_once()
