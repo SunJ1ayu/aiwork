@@ -32,6 +32,35 @@ def state():
     # Existing persisted states must remain readable after upgrading.
     return {'sent':[], 'active':None, 'cutoffs':{}, 'stopped':[]}
 
+class TaskSafety(unittest.TestCase):
+    def test_post_refuses_a_task_without_trusted_type_before_writing(self):
+        backend = d.Backend({})
+        backend.pages = lambda *a: []
+        backend.api = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'}}
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'task_'):
+                backend.post(self_candidate())
+            command.assert_not_called()
+
+    def test_candidate_role_must_use_builtin_tool_free_evaluation(self):
+        from _task_admission import task_type
+        config = json.loads((ROOT/'workflow/task-types.json').read_text())
+        config['types']['pull-request']['participants'] = {
+            'executor': 'builder', 'subject': 'candidate'}
+        with self.assertRaisesRegex(ValueError, 'candidate_requires_tool_free_evaluation'):
+            task_type(config, 'pull-request', 1)
+
+    def test_scope_refuses_access_unknown_and_all_installations(self):
+        from _task_admission import installation_safe
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11, 12], 'total_count': 2}
+        installation_safe(good, 'example[bot]', 99)
+        for changes in ({'repository_ids': [11, 99]}, {'repository_selection': 'all'},
+                        {'total_count': 3}, {'login': 'other[bot]'},
+                        {'repository_ids': [11, 11]}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                installation_safe(dict(good, **changes), 'example[bot]', 99)
+
 class Admission(unittest.TestCase):
     def plan(self, items, s=None, busy=(), stops=(), **kwargs):
         return d.plan(items,s or state(),set(busy),set(stops),**kwargs)
