@@ -18,16 +18,17 @@ def task_type(config, name, version):
             and version == config['version'], 'task_version_mismatch')
     require(name in config['types'], 'task_type_unknown')
     selected = config['types'][name]
-    participants = selected['participants']
+    participants = selected.get('participants')
+    require(isinstance(participants, dict), 'task_roles_missing')
     require(set(participants) == {'executor', 'subject'}
             and participants['executor'] in ('builder', 'evaluator', 'writer')
             and participants['subject'] in ('none', 'candidate'), 'task_roles_invalid')
     if participants['subject'] == 'candidate':
-        # Only the implemented text-only evaluator can carry the candidate role.
+        # Only the built-in task-run text evaluator can carry the candidate role.
+        # Stage descriptions are documentation, never executable tool configuration.
         require(name == 'model-evaluation'
                 and selected['stages'] == ['dispatch', 'inspect', 'evaluate', 'compare', 'summary', 'record']
-                and selected['review'] is None
-                and config['stages']['evaluate'].startswith('bin/task-run evaluate；'),
+                and selected['review'] is None,
                 'candidate_requires_tool_free_evaluation')
     require(name != 'model-evaluation' or participants == {
         'executor': 'evaluator', 'subject': 'candidate'}, 'task_roles_invalid')
@@ -35,7 +36,10 @@ def task_type(config, name, version):
 
 
 def declaration(carriers, policy):
-    trusted = {policy['owner'].lower(), policy['modification_rounds']['summary_account'].lower()}
+    trusted = {policy['owner'].lower()}
+    summary = policy.get('modification_rounds', {}).get('summary_account')
+    if summary:
+        trusted.add(summary.lower())
     declarations = []
     for entries in carriers:
         tickets = [e for e in entries if (e.get('user') or {}).get('login', '').lower() in trusted
@@ -45,7 +49,10 @@ def declaration(carriers, policy):
         latest = max(tickets, key=lambda e: int(e['id']))
         body = latest['body']
         # Match one paragraph, including existing Markdown links to the type definition.
-        matches = re.findall(r'类型\s*`([a-z][a-z0-9-]*)`[^\n]*?`version`\s*(\d+)', body)
+        paragraphs = re.split(r'\n[ \t]*\n|\n(?=#{1,6}\s)', body)
+        matches = [match for paragraph in paragraphs for match in re.findall(
+            r'类型\s*`([a-z][a-z0-9-]*)`(?:(?!类型\s*`).)*?`version`\s*(\d+)',
+            paragraph, re.S)]
         require(len(matches) == 1, 'task_declaration_invalid')
         declarations.append((matches[0][0], int(matches[0][1])))
     require(declarations, 'task_declaration_missing')

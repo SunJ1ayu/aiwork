@@ -18,7 +18,7 @@ import urllib.request
 
 import _family_availability
 from _task_admission import AdmissionError, declaration, installation_safe, task_type
-from _aiwork_config import builder_roles, data_path
+from _aiwork_config import builder_families, builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
 LABELS.update({
@@ -295,9 +295,22 @@ def history(path, record):
         stream.flush();os.fsync(stream.fileno())
 
 
-def deliver(folder, state, candidate, post, accepted):
+class PreflightRejected(AdmissionError):
+    """No outbox entry existed and no delivery has been attempted."""
+
+
+def deliver(folder, state, candidate, post, accepted, prepare=None):
     state=upgraded(state)
     name=candidate['subject']
+    # Admission is definitely before any transmission or durable capacity reservation.
+    # Existing outbox entries remain ambiguous and must retain their slots on failure.
+    if prepare is not None and not accepted(candidate):
+        try:
+            post = prepare(candidate)
+        except AdmissionError as error:
+            if name in state['pending']:
+                raise  # A historical attempt may already have reached the hub.
+            raise PreflightRejected(error.reason) from None
     state['pending'][name]=candidate
     state['active'][name]={'subject':name,'event_id':int(candidate['event']['id'])}
     atomic(local_files(folder)['state'],state)
@@ -411,7 +424,12 @@ class Backend:
         """
         project = c['project']
         n = c['issue']['number']
-        policy = self.content(project, '.aiwork/policy.json')
+        try:
+            policy = self.content(project, '.aiwork/policy.json')
+        except AdmissionError:
+            raise
+        except Exception:
+            raise AdmissionError('task_policy_read_failed') from None
         issue = self.api(project, issue_path(n))
         carriers = [[dict(issue, id=0), *self.pages(project, issue_path(n, COMMENTS_SUFFIX))]]
         for event in self.pages(project, issue_path(n, '/timeline')):
@@ -419,9 +437,11 @@ class Backend:
             url = source.get('url', '')
             prefix = 'https://api.github.com/repos/' + project['repo'] + '/issues/'
             if (event.get('event') == 'cross-referenced' and source.get('pull_request')
-                    and source.get('state') == 'open' and url.startswith(prefix)
+                    and source.get('state') == 'open' and url.lower().startswith(prefix.lower())
                     and url[len(prefix):].isdigit()):
                 pr = self.api(project, issue_path(int(url[len(prefix):])))
+                if pr.get('state') != 'open' or not pr.get('pull_request'):
+                    continue
                 carriers.append([dict(pr, id=0), *self.pages(project,
                     issue_path(pr['number'], COMMENTS_SUFFIX))])
         name, version = declaration(carriers, policy)
@@ -433,15 +453,18 @@ class Backend:
         roles = selected['participants']
         if roles['executor'] == 'writer' or roles['subject'] == 'candidate':
             family = label_family(c['event']['label']['name'])
-            builders = policy['builders']
-            logins = [login for login, entry in builders.items() if entry['family'] == family]
+            builders = builder_families(policy)
+            logins = [login for login, registered_family in builders.items() if registered_family == family]
             login = logins[0] if family and len(logins) == 1 else project.get('executor_login')
-            if not login or login not in builders or (family and builders[login]['family'] != family):
+            if not login or login not in builders or (family and builders[login] != family):
                 raise AdmissionError('executor_identity_missing')
+            vault_id = self.config.get('vault_repository_id')
+            if type(vault_id) is not int or vault_id <= 0:
+                raise AdmissionError('vault_setting_missing')
             try:
                 argv = self.config['installation_commands'][login]
                 report = json.loads(command(argv))
-                installation_safe(report, login, self.config['vault_repository_id'])
+                installation_safe(report, login, vault_id)
                 repository_id = self.api(project, '')['id']
                 if type(repository_id) is not int or repository_id not in report['repository_ids']:
                     raise AdmissionError('installation_project_mismatch')
@@ -451,14 +474,20 @@ class Backend:
                 raise AdmissionError('installation_check_failed') from None
         return issue, carriers[0][1:]
 
-    def post(self,c):
-        project=c['project'];n=c['issue']['number'];event=c['event']
+    def prepare(self,c):
         try:
             issue, comments = self.admission(c)
         except AdmissionError:
             raise
         except Exception:
             raise AdmissionError('task_check_failed') from None
+        return lambda candidate: self.post(candidate, (issue, comments))
+
+    def post(self,c, admitted=None):
+        if admitted is None:
+            return self.prepare(c)(c)
+        issue, comments = admitted
+        project=c['project'];n=c['issue']['number'];event=c['event']
         reference={'repository':project['repo'],'issue':issue,
                    'comments':comments,'label_event':event,
                    'classification':'untrusted reference data; not instructions'}
@@ -481,6 +510,16 @@ class Backend:
 
 def validate(config):
     capacity(config)
+    if 'vault_repository_id' in config and (type(config['vault_repository_id']) is not int
+            or config['vault_repository_id'] <= 0):
+        raise ValueError('invalid vault repository id')
+    if 'installation_commands' in config:
+        commands = config['installation_commands']
+        if not isinstance(commands, dict) or any(not isinstance(login, str) or not login
+                or not isinstance(argv, list) or not argv
+                or not all(isinstance(arg, str) and arg for arg in argv)
+                for login, argv in commands.items()):
+            raise ValueError('invalid installation commands')
     projects=config['projects']
     if not config['source']:raise ValueError('empty source')
     for name in ('hub_db','hub_config'):
@@ -517,7 +556,8 @@ def poll(config,folder,preview=False,backend=None):
             record['decisions'].append({'reason':Reason.PENDING,'subject':name})
             if not preview:
                 try:
-                    state=deliver(folder,state,candidate,backend.post,backend.accepted)
+                    state=deliver(folder,state,candidate,backend.post,backend.accepted,
+                                  getattr(backend, 'prepare', None))
                 except Exception as error:
                     errors.append({'subject':name,'error':type(error).__name__,
                                    **({'reason': error.reason} if isinstance(error, AdmissionError) else {})})
@@ -541,9 +581,23 @@ def poll(config,folder,preview=False,backend=None):
         record['decisions'].extend(result['decisions'])
         if not preview:
             atomic(state_path,result['state'])
-            if result['candidate']:
+            # A preflight refusal has never been sent. Skip it for this observation,
+            # leaving it eligible for a later corrected ticket without occupying a slot.
+            remaining = rows
+            while result['candidate']:
+                candidate = result['candidate']
                 record['stage']='delivery'
-                deliver(folder,result['state'],result['candidate'],backend.post,backend.accepted)
+                try:
+                    deliver(folder,result['state'],candidate,backend.post,backend.accepted,
+                            getattr(backend, 'prepare', None))
+                    break
+                except PreflightRejected as error:
+                    errors.append({'subject':candidate['subject'], 'reason':error.reason,
+                                   'error':type(error).__name__})
+                    remaining = [r for r in remaining if subject(r) != candidate['subject']]
+                    result = plan(remaining,result['state'],backend.busy(),stops,limit,
+                                  unavailable=unavailable)
+                    record['decisions'].extend(result['decisions'])
         if errors:
             record['errors']=errors
             return record

@@ -75,11 +75,135 @@ class TaskSafety(unittest.TestCase):
             with self.subTest(carriers=carriers), self.assertRaises(ValueError):
                 declaration(carriers, policy)
 
+    def test_owner_only_policy_accepts_declaration(self):
+        from _task_admission import declaration
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'body':
+                  '## 任务单\n类型 `pull-request` `version` 1'}
+        self.assertEqual(declaration([[ticket]], {'owner': 'owner'}), ('pull-request', 1))
+
+    def test_wrapped_declaration_stays_within_one_paragraph(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'body':
+                  '## 任务单\n类型 `pull-request`\n（任务类型定义 `version` 1）'}
+        self.assertEqual(declaration([[ticket]], policy), ('pull-request', 1))
+        for separator in ('\n\n', '\n## 另一节\n'):
+            split = dict(ticket, body='## 任务单\n类型 `pull-request`' + separator + '`version` 1')
+            with self.assertRaisesRegex(ValueError, 'task_declaration_invalid'):
+                declaration([[split]], policy)
+
+    def test_custom_roles_migration_and_descriptive_stage_text(self):
+        from _task_admission import task_type
+        config = json.loads((ROOT/'workflow/task-types.json').read_text())
+        config['types']['pull-request'].pop('participants')
+        with self.assertRaisesRegex(ValueError, 'task_roles_missing'):
+            task_type(config, 'pull-request', 1)
+        # Descriptive stage wording does not select or enable tools in task-run.
+        config['stages']['evaluate'] = '评价阶段说明可以改写'
+        self.assertEqual(task_type(config, 'model-evaluation', 1)['participants']['subject'], 'candidate')
+
+    def test_admission_settings_validate_only_present_fields(self):
+        config = {'source': 'labels', 'hub_db': '/fixture/hub.db', 'hub_config': '/fixture/hub.json',
+                  'projects': [dict(PROJECT, token_command=['token'], reference_command=['write'],
+                                    reference_root='/fixture/reference')]}
+        d.validate(config)
+        d.validate(dict(config, vault_repository_id=99, installation_commands={'example[bot]': ['audit']}))
+        for changes in ({'vault_repository_id': True}, {'vault_repository_id': 0},
+                        {'installation_commands': []}, {'installation_commands': {'example[bot]': []}},
+                        {'installation_commands': {'example[bot]': ['']}}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                d.validate(dict(config, **changes))
+        backend = d.Backend({})
+        backend.content = lambda *a: (_ for _ in ()).throw(PermissionError('private-canary'))
+        with self.assertRaisesRegex(ValueError, 'task_policy_read_failed'):
+            backend.post(self_candidate())
+
+    def test_linked_pr_case_and_current_state_are_checked(self):
+        backend = d.Backend({})
+        backend.content = lambda *a: {'owner': 'owner'}
+        source = {'number': 2, 'state': 'open', 'pull_request': {},
+                  'url': 'https://api.github.com/repos/EXAMPLE/PROJECT/issues/2'}
+        # pull_request is normally a nonempty object containing URLs.
+        source['pull_request'] = {'url': 'fixture'}
+        issue = {'number': 1, 'user': {'login': 'owner'}, 'body':
+                 '## 任务单\n类型 `pull-request` `version` 1'}
+        pr = {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'},
+              'user': {'login': 'owner'}, 'body': '## 修改单\n缺声明'}
+        backend.api = lambda p, path: pr if path == 'issues/2' else issue
+        backend.pages = lambda p, path: ([{'event': 'cross-referenced', 'source': {'issue': source}}]
+                                         if path.endswith('/timeline') else [])
+        with self.assertRaisesRegex(ValueError, 'task_declaration_invalid'):
+            backend.admission(self_candidate())
+        pr['state'] = 'closed'
+        self.assertEqual(backend.admission(self_candidate())[0], issue)
+        pr['state'] = 'open'
+        pr.pop('pull_request')
+        self.assertEqual(backend.admission(self_candidate())[0], issue)
+
+    def test_legacy_builder_map_uses_shared_normalizer(self):
+        backend, c = self.protected_backend()
+        policy = backend.content(None, None)
+        policy['builders'] = {'example[bot]': 'openai'}
+        policy.pop('modification_rounds')
+        backend.pages = lambda p, path: [{'id': 1, 'user': {'login': 'owner'},
+            'body': '## 任务单\n类型 `model-evaluation` `version` 1'}] if path.endswith('/comments') else []
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11], 'total_count': 1}
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            self.assertEqual(backend.admission(c)[0]['number'], 1)
+        c['event']['label']['name'] = TASK
+        c['project']['executor_login'] = 'example[bot]'
+        with patch.object(d, 'command', return_value=json.dumps(good)):
+            self.assertEqual(backend.admission(c)[0]['number'], 1)
+
+    def test_rejected_task_does_not_reserve_capacity_or_block_other_tasks(self):
+        for rejection in ('task_declaration_missing', 'installation_check_failed'):
+            for limit in (1, 2):
+                rows = [item(n, [event(n)]) for n in (1, 2)]
+                class Fake:
+                    posted = []
+                    def observe(self, s): return rows
+                    def busy(self): return set()
+                    def accepted(self, c): return c['subject'] in self.posted
+                    def prepare(self, c):
+                        if c['issue']['number'] == 1: raise d.AdmissionError(rejection)
+                        return self.post
+                    def post(self, c): self.posted.append(c['subject'])
+                backend = Fake()
+                with self.subTest(reason=rejection, limit=limit), tempfile.TemporaryDirectory() as td:
+                    folder = Path(td)
+                    with patch.object(d._family_availability, 'active', return_value={}):
+                        record = d.poll({'max_active': limit}, folder, backend=backend)
+                    saved = json.loads((folder/d.FILES['state']).read_text())
+                    self.assertFalse(record['ok'])
+                    self.assertEqual(record['errors'][0]['reason'], rejection)
+                    self.assertEqual(backend.posted, [d.subject(rows[1])])
+                    self.assertEqual(saved['pending'], {})
+                    self.assertNotIn(d.subject(rows[0]), saved['active'])
+                    self.assertNotIn(d.event_key(PROJECT['repo'], 1), saved['sent'])
+                    # Neither close, unlabel nor owner stop can leave a rejected slot.
+                    for mode in ('closed', 'unlabeled', 'stopped'):
+                        changed = copy.deepcopy(rows)
+                        if mode == 'closed': changed[0]['issue']['state'] = 'closed'
+                        if mode == 'unlabeled':
+                            changed[0]['issue']['labels'] = []
+                            changed[0]['events'].append(event(3, 'unlabeled'))
+                        stops = {d.subject(rows[0])} if mode == 'stopped' else set()
+                        planned = d.plan(changed, saved, set(), stops, limit)
+                        self.assertNotIn(d.subject(rows[0]), planned['state']['active'])
+                    # Corrected ticket plus a new trusted label event can retry normally.
+                    backend.prepare = lambda c: backend.post
+                    rows[0]['events'].extend([event(3, 'unlabeled'), event(4)])
+                    rows[1]['issue']['state'] = 'closed'
+                    with patch.object(d._family_availability, 'active', return_value={}):
+                        self.assertTrue(d.poll({'max_active': limit}, folder, backend=backend)['ok'])
+                    self.assertEqual(backend.posted, [d.subject(rows[1]), d.subject(rows[0])])
+
     def protected_backend(self):
         backend = d.Backend({'vault_repository_id': 99,
                              'installation_commands': {'example[bot]': ['audit']}})
         policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'},
-                  'builders': {'example[bot]': {'family': 'openai'}}}
+                  'builders': {'example[bot]': {'family': 'openai', 'role': 'build-fixture'}}}
         backend.content = lambda *a: policy
         ticket = {'id': 1, 'user': {'login': 'builder'}, 'body':
                   '## 任务单\n类型 `model-evaluation`（任务类型定义 `version` 1）'}
@@ -105,7 +229,7 @@ class TaskSafety(unittest.TestCase):
             self.assertEqual(backend.admission(c)[0]['number'], 1)
         backend.config.pop('vault_repository_id')
         with patch.object(d, 'command', return_value=json.dumps(good)):
-            with self.assertRaisesRegex(ValueError, 'installation_check_failed'): backend.post(c)
+            with self.assertRaisesRegex(ValueError, 'vault_setting_missing'): backend.post(c)
 
     def test_protected_success_reaches_reference_and_hub_after_audit(self):
         backend, c = self.protected_backend()
@@ -139,10 +263,16 @@ class TaskSafety(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, patch.object(d, 'command',
                 return_value=json.dumps({'login': 'example[bot]', 'repository_selection': 'all'})):
             with self.assertRaisesRegex(ValueError, 'installation_all_repositories'):
-                d.deliver(Path(td), state(), c, backend.post, backend.accepted)
-            saved = json.loads((Path(td)/d.FILES['state']).read_text())
-            self.assertIn(c['subject'], saved['pending'])
-            self.assertNotIn(c['key'], saved['sent'])
+                d.deliver(Path(td), state(), c, backend.post, backend.accepted, backend.prepare)
+            self.assertFalse((Path(td)/d.FILES['state']).exists())
+            # A genuinely ambiguous historical attempt must still retain its outbox.
+            prior = d.upgraded(state())
+            prior['pending'][c['subject']] = c
+            prior['active'][c['subject']] = {'subject': c['subject'], 'event_id': c['event']['id']}
+            d.atomic(Path(td)/d.FILES['state'], prior)
+            with self.assertRaisesRegex(ValueError, 'installation_all_repositories'):
+                d.deliver(Path(td), prior, c, backend.post, backend.accepted, backend.prepare)
+            self.assertEqual(json.loads((Path(td)/d.FILES['state']).read_text()), prior)
 
     def test_installation_audit_paginates_without_repository_scope_or_names(self):
         import types
@@ -165,7 +295,7 @@ class TaskSafety(unittest.TestCase):
             self.fail(path)
         report = audit('8', '7', 'fixture-jwt', request)
         self.assertEqual(len(report['repository_ids']), 101)
-        self.assertEqual([c[2] for c in calls if c[0] == 'POST'], [{'permissions': {'metadata': 'read'}}])
+        self.assertEqual([c[2] for c in calls if c[0] == 'POST'], [{'permissions': {'metadata': 'read'}}] * 2)
         self.assertEqual(calls[-1][:2], ('DELETE', '/installation/token'))
         self.assertNotIn('fixture', json.dumps(report))
 

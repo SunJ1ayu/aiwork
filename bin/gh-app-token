@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 . "$(/usr/bin/dirname "$(/bin/realpath "${BASH_SOURCE[0]}")")/_programs.sh" || exit 78
 aiwork_init "${0##*/}" || exit 78
-# gh-app-token <角色> [--grant] [--repo owner/name]
+# gh-app-token <角色> [--grant | --installation-audit] [--repo owner/name]
 #   用这个角色的 GitHub App 私钥换一个 1 小时有效的 installation token,标准输出只打印 token 本身。
 #   --grant:不打印 token,只打印 GitHub 实际给的权限、仓库和到期时间(验收用)。
+#   --installation-audit: 只核对安装范围，与 --repo 互斥；输出数字仓库编号，不输出名称或令牌。
 #   --repo:在角色配置内只要本次任务的仓库,并核实 GitHub 返回的完整仓库名。
 #
 # 三层:App = 角色和权限(GitHub 上建);本脚本 = 适配器(拿私钥换短期令牌);模型 = 谁来用这个令牌。
@@ -23,7 +24,7 @@ aiwork_init "${0##*/}" || exit 78
 # 私钥和 token 都不许打印、不许写进日志或仓库;JWT 与 token 都不出现在命令行参数里(ps 看不到)。
 set -euo pipefail
 
-role=${1:?用法: gh-app-token <角色> [--grant] [--repo owner/name]}
+role=${1:?用法: gh-app-token <角色> [--grant | --installation-audit] [--repo owner/name]}
 shift
 mode=token
 repo_scope=
@@ -73,7 +74,7 @@ if [ "$mode" = --installation-audit ]; then
   "$AIWORK_PROGRAMS/python3" - "$INSTALLATION_ID" "$APP_ID" 3< <(printf '%s' "$jwt") <<'PY_INSTALLATION_AUDIT'
 """Enumerate an App installation with an unscoped metadata-only token.
 
-Called only by gh-app-token --installation-audit. JWT arrives on stdin.
+Called only by gh-app-token --installation-audit. JWT arrives on file descriptor 3.
 No repository names, credentials or API diagnostics are returned.
 """
 import json
@@ -102,14 +103,12 @@ def audit(installation_id, app_id, jwt, request):
     # Omit repositories/repository_ids: GitHub must grant the entire installation.
     grant = request('POST', '/app/installations/' + installation_id + '/access_tokens',
                     jwt, {'permissions': {'metadata': 'read'}})
-    try:
-        if grant['permissions'] != {'metadata': 'read'}:
-            raise ValueError('grant_not_metadata_only')
+    def snapshot(token):
         ids = []
         page = 1
         total = None
         while True:
-            result = request('GET', '/installation/repositories?per_page=100&page=' + str(page), grant['token'])
+            result = request('GET', '/installation/repositories?per_page=100&page=' + str(page), token)
             if total is None:
                 total = result['total_count']
             if type(total) is not int or total < 0 or total != result['total_count']:
@@ -123,13 +122,32 @@ def audit(installation_id, app_id, jwt, request):
             if len(ids) > total:
                 raise ValueError('repository_total_invalid')
             page += 1
-        # Repeat installation metadata after enumeration to detect selection changes.
-        after = request('GET', '/app/installations/' + installation_id, jwt)
-        if after != installation:
-            raise ValueError('installation_changed')
         if (len(ids) != total or len(set(ids)) != total
                 or not all(type(i) is int and i > 0 for i in ids)):
             raise ValueError('repository_list_incomplete')
+        return ids, total
+    try:
+        if grant['permissions'] != {'metadata': 'read'}:
+            raise ValueError('grant_not_metadata_only')
+        ids, total = snapshot(grant['token'])
+        # Compare security identity/selection, not unrelated mutable metadata.
+        after = request('GET', '/app/installations/' + installation_id, jwt)
+        fields = ('id', 'app_id', 'repository_selection', 'suspended_at')
+        if any(after.get(field) != installation.get(field) for field in fields):
+            raise ValueError('installation_changed')
+        # Same-size selected repository replacements must also be detected.
+        # A token's repository grant can be fixed at mint time: a second token is
+        # required to observe newly selected repositories, not just deletions.
+        second = request('POST', '/app/installations/' + installation_id + '/access_tokens',
+                         jwt, {'permissions': {'metadata': 'read'}})
+        try:
+            if second['permissions'] != {'metadata': 'read'}:
+                raise ValueError('grant_not_metadata_only')
+            after_ids, after_total = snapshot(second['token'])
+        finally:
+            request('DELETE', '/installation/token', second['token'])
+        if total != after_total or set(ids) != set(after_ids):
+            raise ValueError('installation_repositories_changed')
         return {'login': app['slug'] + '[bot]',
                 'repository_selection': installation['repository_selection'],
                 'repository_ids': ids, 'total_count': total}
