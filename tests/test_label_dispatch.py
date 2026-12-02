@@ -36,7 +36,8 @@ class TaskSafety(unittest.TestCase):
     def test_post_refuses_a_task_without_trusted_type_before_writing(self):
         backend = d.Backend({})
         backend.pages = lambda *a: []
-        backend.api = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'}}
+        backend.content = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'}}
+        backend.api = lambda *a: {'number': 1, 'body': '', 'user': {'login': 'owner'}}
         with patch.object(d, 'command') as command:
             with self.assertRaisesRegex(ValueError, 'task_'):
                 backend.post(self_candidate())
@@ -105,6 +106,32 @@ class TaskSafety(unittest.TestCase):
         backend.config.pop('vault_repository_id')
         with patch.object(d, 'command', return_value=json.dumps(good)):
             with self.assertRaisesRegex(ValueError, 'installation_check_failed'): backend.post(c)
+
+    def test_protected_success_reaches_reference_and_hub_after_audit(self):
+        backend, c = self.protected_backend()
+        good = {'login': 'example[bot]', 'repository_selection': 'selected',
+                'repository_ids': [11], 'total_count': 1}
+        actions = []
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def read(self): return b'{}'
+        class Opener:
+            def open(self, request, timeout):
+                actions.append('hub')
+                return Response()
+        backend.open = Opener()
+        with tempfile.TemporaryDirectory() as td:
+            config = Path(td)/'hub.json'
+            config.write_text(json.dumps({'url': 'http://127.0.0.1:1', 'source': {'key': 'fixture'}}))
+            backend.config.update(hub_config=str(config), source='labels')
+            c['project'].update(reference_root='/reference', reference_command=['writer'])
+            def command(argv, payload=None):
+                actions.append(argv[0])
+                return json.dumps(good) if argv == ['audit'] else ''
+            with patch.object(d, 'command', side_effect=command):
+                backend.post(c)
+        self.assertEqual(actions, ['audit', 'writer', 'hub'])
 
     def test_retry_rechecks_instead_of_trusting_persisted_candidate(self):
         backend, c = self.protected_backend()
