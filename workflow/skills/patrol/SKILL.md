@@ -15,7 +15,7 @@ description: 每小时核对评审、合并收尾与派活进展。
 - 评审齐全且未汇总：核实后在当前 head 发布 COMMENT 和 aiwork-summary 记录；照单修附完整修改单，先去掉旧派活标签再打修改类派活标签；合并或交业主时去掉派活标签。
 - 目标家数未到的普通 PR：当前 head 没有待出结果的腿、也没有该 head 的汇总或交业主记录时，按 `summary` skill 补做汇总（含按策略在 PR 上贴评审标签补派）；已有腿在跑时不重复派。
 - 合并后抽查：按 `post_merge_check` 设置核对已由关卡直接合并的 PR，见下节。
-- 合并收尾：核实 PR 关联与说明，按 REVIEW-RULES 第二节「待办与业主决定」的关单规则核实对应 issue，手动补关符合关闭条件却仍开着的 issue。对已合并 PR，无论关联 issue 是否关闭，都去掉这次写代码任务的派活标签；占位释放只按标签来源的 `plan`（入口见 `docs/mac-host.md`「规则入口」）核对，不手工清状态。部署验收核对 [REVIEW-RULES 第一节「运行边界与部署验收」](https://github.com/SunJ1ayu/aiwork/blob/main/REVIEW-RULES.md#运行边界与部署验收)；部署待办剩余机器操作和验收按 `workflow/CLAUDE.md`「谁来做」跟进；没有新的仓库改动任务时，不因 issue 仍开着或看板空闲而重新打写代码派活标签。
+- 合并收尾：核实 PR 关联与说明，按 REVIEW-RULES 第二节「待办与业主决定」的关单规则核实对应 issue，手动补关符合关闭条件却仍开着的 issue。对已合并 PR，无论关联 issue 是否关闭，都去掉这次写代码任务的派活标签；占位释放只按标签来源的 `plan`（入口见 `docs/mac-host.md`「规则入口」）核对，不手工清状态。部署验收核对 [REVIEW-RULES 第一节「运行边界与部署验收」](../../../REVIEW-RULES.md#运行边界与部署验收)；部署待办剩余机器操作和验收按 `workflow/CLAUDE.md`「谁来做」跟进；没有新的仓库改动任务时，不因 issue 仍开着或看板空闲而重新打写代码派活标签。
 - 关卡报冲突：按下节「冲突续接」处理。
 - 空闲派活：多步流程先按 `workflow/CLAUDE.md`「一个任务的走法」的计划入口核对再推进；按项目的有效决定和路线图写任务单进对应 issue，汇总核对原任务载体上的内容和进展，再打任务类派活标签；汇总读不到本机容量与占位，实际准入由[标签来源](../../../bin/_label_dispatch.py)判断，多打的标签由标签来源排队；写单前按 `workflow/skills/delegate/SKILL.md`「按内容分开派单」核对。派不派、派哪一单见 `workflow/CLAUDE.md`「谁来做」。
 
