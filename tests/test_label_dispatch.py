@@ -83,7 +83,7 @@ class TaskSafety(unittest.TestCase):
         backend.content = lambda *a: policy
         ticket = {'id': 1, 'user': {'login': 'builder'}, 'body':
                   '## 任务单\n类型 `model-evaluation`（任务类型定义 `version` 1）'}
-        backend.api = lambda *a: {'number': 1, 'user': {'login': 'owner'}, 'body': ''}
+        backend.api = lambda *a: {'id': 11, 'number': 1, 'user': {'login': 'owner'}, 'body': ''}
         backend.pages = lambda p, path: [ticket] if path.endswith('/comments') else []
         c = self_candidate()
         c['event']['label']['name'] = 'aiwork:task:openai'

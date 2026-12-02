@@ -442,6 +442,9 @@ class Backend:
                 argv = self.config['installation_commands'][login]
                 report = json.loads(command(argv))
                 installation_safe(report, login, self.config['vault_repository_id'])
+                repository_id = self.api(project, '')['id']
+                if type(repository_id) is not int or repository_id not in report['repository_ids']:
+                    raise AdmissionError('installation_project_mismatch')
             except AdmissionError:
                 raise
             except Exception:
