@@ -217,6 +217,8 @@ bin/aiwork-config runtime subcodex effort
 
 通用角色职责及指令边界见 [工作说明](workflow/CLAUDE.md#执行方提问与续接)，记录方式见 [记录规矩](REVIEW-RULES.md#待办与业主决定)。本项目目标在本说明，路线图在 [#43](https://github.com/SunJ1ayu/aiwork/issues/43)，待办与决定在对应 GitHub issue，经过在原 PR 和评论。
 
+本项目的[保险箱](REVIEW-RULES.md#待办与业主决定)：用、由业主指定。
+
 本项目汇总由云端巡检会话承担，可信账号由项目策略登记；OpenClaw 担任看门人，本机操作员为业主亲手交单的本机助手。实际工具、账号接线和机器设置留在本机，部署入口见 [机器设置目录](docs/machine-settings.md)。依据见 [角色决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7272182584)。
 
 跑 Agent 的机器不登录业主的 GitHub；执行方采用同一份工作规矩和权限，各自在普通账号下运行，只读得到自家构建私钥，不通过设置绕过工具自带检查。该边界的依据见 [业主执行方账号决定](https://github.com/SunJ1ayu/aiwork/issues/171#issuecomment-6999202756)；安装手册尚缺的部署步骤在 [#171](https://github.com/SunJ1ayu/aiwork/issues/171) 跟进。
