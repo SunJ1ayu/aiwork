@@ -7,7 +7,7 @@ description: 每小时核对评审、合并收尾与派活进展。
 
 「谁来做」（谁巡检、谁答复执行方的提问、发现后归谁）见 `workflow/CLAUDE.md`「执行方提问与续接」的唯一定义。
 
-**巡检每小时查哪些地方**（唯一定义，别处只写指向）：先做便宜检查：开着的 PR 和带派活标签的进行中 issue 上执行方是否有尚未答复的新问题；开着的 PR 当前 head 是否已有任务单要求的全部评审、是否已有该 head 的汇总（草稿状态的 PR 不催评审和汇总，见 `workflow/CLAUDE.md`「执行方提问与续接」）；普通 PR 当前 head 的合格 PASS 是否已达目标家数（未达时有没有待出结果的补派或交业主记录）；关卡当前检查摘要是否报告 PR 与 main 有冲突、不能干净同步；最近两小时合并的 PR 关联 issue 是否已按 REVIEW-RULES 第二节「待办与业主决定」处理；仍开着的部署待办（定义见 REVIEW-RULES 第二节「待办与业主决定」）是否需要跟进验收；按 `post_merge_check` 设置应查的直接合并 PR 是否已有抽查标记；带派活标签的进行中 issue（标签从 `bin/_label_dispatch.py` 的 `LABELS` 读取，操作入口见 `docs/mac-host.md`）。没有开着的 PR 且没有进行中的派活 issue，也算需要处理。以上均无需处理时只回「无变化」，不读规则、不留言。
+**巡检每小时查哪些地方**（唯一定义，别处只写指向）：先做便宜检查：开着的 PR 和带派活标签的进行中 issue 上执行方是否有尚未答复的新问题；开着的 PR 当前 head 是否已有任务单要求的全部评审、是否已有该 head 的汇总（草稿状态的 PR 不催评审和汇总，见 `workflow/CLAUDE.md`「执行方提问与续接」）；普通 PR 当前 head 的合格 PASS 是否已达目标家数（未达时有没有待出结果的补派或交业主记录）；关卡当前检查摘要是否报告 PR 与 main 有冲突、不能干净同步；最近两小时合并的 PR 关联 issue 是否已按 REVIEW-RULES 第二节「待办与业主决定」处理；仍开着的部署待办（定义见 REVIEW-RULES 第二节「待办与业主决定」）是否需要跟进验收；按 `post_merge_check` 设置应查的直接合并 PR 是否已有抽查标记；带派活标签的进行中 issue（标签从 `bin/_label_dispatch.py` 的 `LABELS` 读取，操作入口见 `docs/mac-host.md`）。没有开着的 PR 且没有进行中的派活 issue，也算需要处理。同时检查进行中计划及可推进步骤，计划入口见 `workflow/CLAUDE.md`「一个任务的走法」。以上均无需处理时只回「无变化」，不读规则、不留言。
 
 有事时先读 REVIEW-RULES.md，依 summary / delegate skill 处理：
 
@@ -17,7 +17,7 @@ description: 每小时核对评审、合并收尾与派活进展。
 - 合并后抽查：按 `post_merge_check` 设置核对已由关卡直接合并的 PR，见下节。
 - 合并收尾：核实 PR 关联与说明，按 REVIEW-RULES 第二节「待办与业主决定」的关单规则核实对应 issue，手动补关符合关闭条件却仍开着的 issue。对已合并 PR，无论关联 issue 是否关闭，都去掉这次写代码任务的派活标签；占位释放只按标签来源的 `plan`（入口见 `docs/mac-host.md`「规则入口」）核对，不手工清状态。部署待办剩余机器操作和验收按 `workflow/CLAUDE.md`「谁来做」跟进；没有新的仓库改动任务时，不因 issue 仍开着或看板空闲而重新打写代码派活标签。
 - 关卡报冲突：按下节「冲突续接」处理。
-- 空闲派活：按项目的有效决定和路线图写任务单进对应 issue，汇总只核对 GitHub 上的任务内容和进展，再打任务类派活标签；汇总读不到本机容量与占位，实际准入由[标签来源](../../../bin/_label_dispatch.py)判断，多打的标签由标签来源排队；写单前按 `workflow/skills/delegate/SKILL.md`「按内容分开派单」核对。派不派、派哪一单见 `workflow/CLAUDE.md`「谁来做」。
+- 空闲派活：多步流程先按 `workflow/CLAUDE.md`「一个任务的走法」的计划入口核对再推进；按项目的有效决定和路线图写任务单进对应 issue，汇总核对原任务载体上的内容和进展，再打任务类派活标签；汇总读不到本机容量与占位，实际准入由[标签来源](../../../bin/_label_dispatch.py)判断，多打的标签由标签来源排队；写单前按 `workflow/skills/delegate/SKILL.md`「按内容分开派单」核对。派不派、派哪一单见 `workflow/CLAUDE.md`「谁来做」。
 
 路线图记录方式见 REVIEW-RULES.md 第二节「待办与业主决定」。谁的话算指令见 `workflow/CLAUDE.md`「执行方提问与续接」的唯一定义。不自行批准、贴合并标签、推代码或修改关卡。
 
