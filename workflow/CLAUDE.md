@@ -14,6 +14,8 @@
 
 先从可信任务单读取任务类型；未写类型的旧单按 `pull-request` 处理。项目选用的类型、环节组合、可见输入、产出、验收和停的条件只在 [任务类型定义](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-types.json) 定义，读取与项目选用方法见 [任务类型入口](https://github.com/SunJ1ayu/aiwork/blob/main/docs/task-types.md)。执行方先读本轮类型，不把下面 PR 型流程套到其他类型；派活宿主和中台的标签准入及容量仍按原入口。
 
+跨任务的组合、记录与续接见[多步任务计划](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-plans.md)。
+
 所有项目都不得放任何密钥和私人信息。密钥只保存在项目外的本机设置目录（aiwork 使用 `~/.config/aiwork/`），项目通过统一入口读取。推送前由 `privacy-check` 兜底，不许用 `--no-verify` 绕过；误报就改本机私人词表或测试夹具。
 
 ### PR 型任务的走法
