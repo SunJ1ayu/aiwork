@@ -145,7 +145,11 @@ class TaskSafety(unittest.TestCase):
             self.assertNotIn(c['key'], saved['sent'])
 
     def test_installation_audit_paginates_without_repository_scope_or_names(self):
-        from _installation_audit import audit
+        import types
+        module = types.ModuleType('installation_audit_fixture')
+        source = (ROOT/'bin/gh-app-token').read_text().split("<<'PY_INSTALLATION_AUDIT'\n", 1)[1].split('\nPY_INSTALLATION_AUDIT', 1)[0]
+        exec(compile(source, 'gh-app-token:installation-audit', 'exec'), module.__dict__)
+        audit = module.audit
         calls = []
         def request(method, path, token, data=None):
             calls.append((method, path, data))
