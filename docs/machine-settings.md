@@ -66,6 +66,7 @@
 | 模型、供应商参数、程序路径 | 写代码机与评审机本机设置 | 评审机供应商设置由业主亲手填写；其余程序与参数由本机操作员部署 | [本机设置](../README.md#本机设置) | [运行参数与版本核对](linux-vm.md#运行参数与版本核对) |
 | 执行方身份、角色与家族路由 | 项目策略、宿主路由与机器角色设置 | 项目策略由业主批准、钥匙由业主亲手部署；宿主路由与角色设置由本机操作员部署 | [执行方登记](../gate/README.md#执行方登记) | [角色部署与验收](linux-vm.md#角色部署与评审派发) |
 | 评审位置、普通账号与登录 | 写代码机与评审机角色配置 | 评审位置由本机操作员配置；评审账号与登录由业主亲手完成 | [评审位置](../README.md#评审位置) | [评审账号部署与真机验证](linux-vm.md#评审账号部署与真机验证) |
+| 执行方和评审 App 的仓库范围：「只选指定仓库」、不含保险箱 | GitHub App 安装设置 | 业主（改安装范围、给 App 加仓库都由业主亲手改） | [App 仓库范围决定](https://github.com/SunJ1ayu/aiwork/issues/254#issuecomment-7310856857) | [给 App 加仓库时核对](https://github.com/SunJ1ayu/aiwork/issues/254#issuecomment-7310856857)、结论写法见[保险箱访问身份核对](https://github.com/SunJ1ayu/aiwork/issues/283#issuecomment-7310847401) |
 | 数据根目录、保留期、持久锁与去重 | 各组件本机设置和数据入口 | 本机操作员 | [数据入口](../README.md#本机设置)、[评审记录](review-handoff.md) | [来源状态定位](mac-host.md#启动与查看)、[评审派发并行验收](linux-vm.md#评审派发并行验收) |
 | 虚拟机资源、网络隔离与 AppArmor | 宿主与 guest | 虚拟机内存：业主决定；[本机操作员](../workflow/CLAUDE.md#执行方提问与续接)；网络隔离与 AppArmor：本机操作员 | [安装布局](linux-vm.md#安装布局与版本) | [安装隔离检查](linux-vm.md#1-mac准备-lima再创建全新的实例)、[AppArmor 安装检查](linux-vm.md#评审机-apparmor-安装检查) |
 | 关卡策略、定时重算与抽查 | 项目仓库与 GitHub 运行环境 | 关卡策略由业主批准；定时重算由本机操作员部署；合并后抽查由汇总办理 | [关卡接入](../gate/README.md#新项目接入)、[定时重算](../gate/README.md#定时重算门铃漏响时的补救) | [首次部署验收](../gate/README.md#首次部署验收shadow检查名-aiwork-gate-shadow只报不拦)、[合并后抽查](../workflow/skills/patrol/SKILL.md#合并后抽查) |
