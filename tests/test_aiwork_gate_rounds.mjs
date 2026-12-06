@@ -133,7 +133,7 @@ test("旧 PR 和冒充者是未知；改写、格式错误、同 head 冲突一�
     summary({ ...record(), extra: true }),
   ];
   for (const r of malformed) assert.match(run([r]).summary, /轮数：读不清/, JSON.stringify(r));
-  for (const value of [record(HEAD, "交业主", true, ""), record(HEAD, "合并", false, ""), { ...record(), modification_task: "另一张单" }]) {
+  for (const value of [{ ...record(), modification_task: "另一张单" }]) {
     assert.match(run([valid, summary(value, { id: 21 })]).summary, /轮数：读不清/);
   }
 });
@@ -318,4 +318,27 @@ test("只配汇总账号时使用共享默认上限，项目覆盖值仍有效",
   assert.match(result.round_line, /第 3 轮 \/ 上限 3/);
   assert.doesNotMatch(result.round_line, /停：交业主/);
   assert.match(decide(facts(tasks), { ...defaults, modification_rounds: { ...defaults.modification_rounds, limit: 2 } }).round_line, /停：交业主/);
+});
+
+ test("业主批准后的新 head、同 head 续派和多次破例都计数", () => {
+  for (const heads of [[OLD], [HEAD], [OLDER, OLD, HEAD]]) {
+    const reviews = heads.flatMap((h, i) => [
+      summary(record(h, "交业主", true, ""), {id: 100+i*2, submitted_at: `2026-10-30T0${i*2}:00:00Z`}),
+      summary(record(h), {id: 101+i*2, submitted_at: `2026-10-30T0${i*2+1}:00:00Z`}),
+    ]);
+    for (const input of [reviews, [...reviews].reverse()]) {
+      assert.match(run(input).round_line, new RegExp(`第 ${heads.length} 轮`));
+      assert.equal(run(input).round_line.includes("停：交业主"), heads.length > rounds.limit);
+    }
+  }
+  const first = summary(record(HEAD, "交业主", false, ""));
+  const after = summary(record(HEAD, "合并", false, ""), {id: 21, submitted_at: "2026-10-30T03:00:00Z"});
+  assert.match(run([after, first]).round_line, /第 0 轮/);
+  assert.match(run([first, summary(record(HEAD, "交业主", true, ""), {id:22})]).round_line, /读不清/);
+ });
+
+test("破例记录示例直接读取并参与同 head 续派计数", () => {
+  const body = /````aiwork-exception-example\n([\s\S]*?)\n````/.exec(read("../workflow/skills/summary/SKILL.md"))[1].replaceAll("0".repeat(40), HEAD);
+  const task = summary(record(), {body, id:21, submitted_at:"2026-10-30T03:00:00Z"});
+  assert.match(run([summary(record(HEAD, "交业主", true, "")), task]).round_line, /第 1 轮/);
 });
