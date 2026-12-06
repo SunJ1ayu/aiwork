@@ -72,7 +72,7 @@ __noeg_suites() {  # 要覆盖的判据套件 = tests/ 下的命名约定 ∪ **
   # 孤儿闸只查反方向(tests/ 里有没有落单的)。这里把两边取并集。
   {
     ls "$TESTS"/test-*.sh "$TESTS"/test_*.sh "$TESTS"/test-*.py "$TESTS"/test_*.py 2>/dev/null
-    sed -n 's/^[[:space:]]*"[^|]*|[^|]*|\([^"]*\)".*/\1/p' "$TESTS/../bin/rust-check-review-tooling"
+    sed -n 's/^[[:space:]]*"[^|]*|[^|]*|\([^"|]*\).*/\1/p' "$TESTS/../bin/rust-check-review-tooling"
   } | sort -u
 }
 

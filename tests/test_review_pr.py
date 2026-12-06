@@ -573,6 +573,34 @@ class ReviewPrTests(unittest.TestCase):
         self.assertIn('## CI 结果', task)
         return task.split('## CI 结果', 1)[1].split('## 改动文件', 1)[0]
 
+    def test_ci_collects_all_four_matrix_jobs_including_every_red_suite(self):
+        for failed in (False, True):
+            fixture = CiFixture(head_linux={'state': 'failure' if failed else 'success', 'red': []})
+            original = fixture.api
+            read_logs = []
+            def api(endpoint, **kwargs):
+                if '/actions/runs/11/attempts/1/jobs?' in endpoint:
+                    return {'total_count': 4, 'jobs': [
+                        {'id': 1000 + i, 'steps': [{
+                            'name': 'Run the offline suite inside a real network namespace',
+                            'status': 'completed', 'conclusion': 'failure' if failed else 'success'}]}
+                        for i in range(1, 5)]}
+                for i in range(1, 5):
+                    if endpoint == f'repos/SunJ1ayu/aiwork/actions/jobs/{1000+i}/logs':
+                        read_logs.append(i)
+                        return ('2026-10-17T04:33:38.6466470Z ❌ 工具链防锈失败\n'
+                                f'2026-10-17T04:33:38.6466470Z --- shard-suite-{i} (rc=1) ---\n'
+                                if failed else '2026-10-17T04:33:38.6466470Z ✅ 工具链防锈通过 | suite: OK')
+                return original(endpoint, **kwargs)
+            fixture.api = api
+            section = self.ci_task(fixture)
+            self.assertEqual(read_logs, [1, 2, 3, 4])
+            if failed:
+                for i in range(1, 5):
+                    self.assertIn(f'shard-suite-{i}', section)
+            else:
+                self.assertIn('当前 head 红套件：[]', section)
+
     def test_ci_other_pr_success_cannot_replace_this_pr_failure(self):
         fixture = CiFixture(head_linux={'state': 'failure', 'red': ['our-suite']})
         fixture.specs[11] = {'state': 'failure', 'red': ['our-linux-suite']}
