@@ -8,51 +8,51 @@
 # 2026-08-06:改成清单驱动。此前是三行硬写的 T1/T2/T3,后加的套件
 # 谁都没被总跑调用过,和 design-studio 那边 `tests/mcp-gate.sh` 成了孤儿脚本
 # 是同一种病:病根不是缺哪条检查,是缺一个把它们全串起来的入口。
-# **新增判据套件 = 往下面这张表里加一行。**
+# **新增判据套件 = 往下面这张表里加一行，第四列指定 CI 分组(1..4)。**
 set -uo pipefail
 ROOT="$(dirname "$(/usr/bin/dirname "$(/bin/realpath "$0")")")"
 
 SUITES=(
-  "suite-audit|python3|$ROOT/tests/test_suite_audit.py"
-  "task-types|python3|$ROOT/tests/test_task_types.py"
-  "review-round|python3|$ROOT/tests/test_review_round.py"
-  "review-label-trigger|python3|$ROOT/tests/test_review_label_trigger.py"
-  "review-auto-trigger|python3|$ROOT/tests/test_review_auto_trigger.py"
-  "label-dispatch|python3|$ROOT/tests/test_label_dispatch.py"
-  "family-availability|python3|$ROOT/tests/test_family_availability.py"
-  "task-cost|python3|$ROOT/tests/test_task_cost.py"
-  "privacy-check|python3|$ROOT/tests/test_privacy_check.py"
-  "machine-bits|python3|$ROOT/tests/test_machine_bits.py"
-  "vm-isolation|python3|$ROOT/tests/test_vm_isolation.py"
-  "canonicalize-missing|python3|$ROOT/tests/test_canonicalize_missing.py"
-  "local-data|python3|$ROOT/tests/test_local_data.py"
-  "data-dir-mention|python3|$ROOT/tests/test_data_dir_mention.py"
-  "data-dir-registry|python3|$ROOT/tests/test_data_dir_registry.py"
-  "data-retention|python3|$ROOT/tests/test_data_retention.py"
-  "program-paths|python3|$ROOT/tests/test_program_paths.py"
-  "local-settings|python3|$ROOT/tests/test_local_settings.py"
-  "review-pr|python3|$ROOT/tests/test_review_pr.py"
-  "review-dispatch|python3|$ROOT/tests/test_review_dispatch.py"
-  "dispatch-notice|python3|$ROOT/tests/test_dispatch_notice.py"
-  "review-network|python3|$ROOT/tests/test_review_network.py"
-  "explore|python3|$ROOT/tests/test_explore.py"
-  "review-leg-reliability|python3|$ROOT/tests/test_review_leg_reliability.py"
-  "app-token-scope|python3|$ROOT/tests/test_app_token_scope.py"
-  "review-result|python3|$ROOT/tests/test_review_result.py"
-  "subcursor|python3|$ROOT/tests/test_subcursor.py"
-  "leg-quick-fixes|python3|$ROOT/tests/test_leg_quick_fixes.py"
-  "timeout|python3|$ROOT/tests/test_timeout.py"
-  "leg-finish|python3|$ROOT/tests/test_leg_finish.py"
-  "review-platform|python3|$ROOT/tests/test_review_platform.py"
-  "reader-tool-audit|python3|$ROOT/tests/test_reader_tool_audit.py"
-  "kimi-preflight|python3|$ROOT/tests/test_kimi_preflight.py"
-  "review-homes|python3|$ROOT/tests/test_review_homes.py"
-  "review-tooling|bash|$ROOT/tests/test-review-tooling.sh"
-  "subcodex|bash|$ROOT/tests/test-subcodex.sh"
-  "no-egress|bash|$ROOT/tests/test-no-egress.sh"
-  "review-workspace|bash|$ROOT/tests/test-review-workspace.sh"
-  "workflow-docs|bash|$ROOT/tests/test-workflow-docs.sh"
-  "aiwork-gate|bash|$ROOT/tests/test-aiwork-gate.sh"
+  "suite-audit|python3|$ROOT/tests/test_suite_audit.py|1"
+  "task-types|python3|$ROOT/tests/test_task_types.py|2"
+  "review-round|python3|$ROOT/tests/test_review_round.py|3"
+  "review-label-trigger|python3|$ROOT/tests/test_review_label_trigger.py|4"
+  "review-auto-trigger|python3|$ROOT/tests/test_review_auto_trigger.py|1"
+  "label-dispatch|python3|$ROOT/tests/test_label_dispatch.py|2"
+  "family-availability|python3|$ROOT/tests/test_family_availability.py|3"
+  "task-cost|python3|$ROOT/tests/test_task_cost.py|4"
+  "privacy-check|python3|$ROOT/tests/test_privacy_check.py|1"
+  "machine-bits|python3|$ROOT/tests/test_machine_bits.py|2"
+  "vm-isolation|python3|$ROOT/tests/test_vm_isolation.py|3"
+  "canonicalize-missing|python3|$ROOT/tests/test_canonicalize_missing.py|4"
+  "local-data|python3|$ROOT/tests/test_local_data.py|1"
+  "data-dir-mention|python3|$ROOT/tests/test_data_dir_mention.py|2"
+  "data-dir-registry|python3|$ROOT/tests/test_data_dir_registry.py|3"
+  "data-retention|python3|$ROOT/tests/test_data_retention.py|4"
+  "program-paths|python3|$ROOT/tests/test_program_paths.py|1"
+  "local-settings|python3|$ROOT/tests/test_local_settings.py|2"
+  "review-pr|python3|$ROOT/tests/test_review_pr.py|3"
+  "review-dispatch|python3|$ROOT/tests/test_review_dispatch.py|4"
+  "dispatch-notice|python3|$ROOT/tests/test_dispatch_notice.py|1"
+  "review-network|python3|$ROOT/tests/test_review_network.py|2"
+  "explore|python3|$ROOT/tests/test_explore.py|3"
+  "review-leg-reliability|python3|$ROOT/tests/test_review_leg_reliability.py|4"
+  "app-token-scope|python3|$ROOT/tests/test_app_token_scope.py|1"
+  "review-result|python3|$ROOT/tests/test_review_result.py|2"
+  "subcursor|python3|$ROOT/tests/test_subcursor.py|3"
+  "leg-quick-fixes|python3|$ROOT/tests/test_leg_quick_fixes.py|4"
+  "timeout|python3|$ROOT/tests/test_timeout.py|1"
+  "leg-finish|python3|$ROOT/tests/test_leg_finish.py|2"
+  "review-platform|python3|$ROOT/tests/test_review_platform.py|3"
+  "reader-tool-audit|python3|$ROOT/tests/test_reader_tool_audit.py|4"
+  "kimi-preflight|python3|$ROOT/tests/test_kimi_preflight.py|1"
+  "review-homes|python3|$ROOT/tests/test_review_homes.py|2"
+  "review-tooling|bash|$ROOT/tests/test-review-tooling.sh|3"
+  "subcodex|bash|$ROOT/tests/test-subcodex.sh|4"
+  "no-egress|bash|$ROOT/tests/test-no-egress.sh|1"
+  "review-workspace|bash|$ROOT/tests/test-review-workspace.sh|2"
+  "workflow-docs|bash|$ROOT/tests/test-workflow-docs.sh|3"
+  "aiwork-gate|bash|$ROOT/tests/test-aiwork-gate.sh|4"
 )
 
 # ── 孤儿判据套件(2026-08-08 四审 F2 实证)──────────────────────────────
@@ -69,14 +69,45 @@ for f in "$TESTS_DIR"/test-*.sh "$TESTS_DIR"/test_*.sh "$TESTS_DIR"/test-*.py "$
   case " ${SUITES[*]} " in *"/$b|"*|*"/$b "*) ;; *) orphans="$orphans $b" ;; esac
 done
 
-# --coverage-only:只问孤儿套件就退出(判据要问这件事,不该为此跑完 10 分钟的全套件)
-if [[ "${1:-}" == "--coverage-only" ]]; then
-  if [[ -n "$orphans" ]]; then
-    echo "🔴 有判据套件不在 SUITES 里(写了没人跑 = 从此静默腐烂):$orphans"
-    exit 1
+# Selection never bypasses the complete manifest/coverage check.
+runner_args=("$@")
+coverage_only=false
+timings=false
+group=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --coverage-only) coverage_only=true; shift ;;
+    --timings) timings=true; shift ;;
+    --group)
+      [[ $# -ge 2 && "$2" =~ ^[1-4]$ ]] || { echo 'Expected --group 1..4' >&2; exit 2; }
+      group="$2"; shift 2 ;;
+    *) echo "Unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+manifest_errors=""
+seen_names="|"; seen_paths="|"
+selected=0
+for entry in "${SUITES[@]}"; do
+  IFS='|' read -r name runner path suite_group extra <<< "$entry"
+  if [[ -z "$name" || -z "$runner" || -z "$path" || ! "$suite_group" =~ ^[1-4]$ || -n "$extra" ]]; then
+    manifest_errors+=" invalid suite/group: $entry;"
   fi
-  exit 0
+  if [[ "$seen_names" == *"|$name|"* || "$seen_paths" == *"|$path|"* ]]; then
+    manifest_errors+=" duplicate suite: $name;"
+  fi
+  seen_names+="$name|"; seen_paths+="$path|"
+  if [[ -z "$group" || "$suite_group" == "$group" ]]; then selected=$((selected+1)); fi
+done
+if [[ -n "$orphans" ]]; then
+  echo "🔴 有判据套件不在 SUITES 里(写了没人跑 = 从此静默腐烂):$orphans"
+  exit 1
 fi
+if [[ -n "$manifest_errors" || $selected -eq 0 ]]; then
+  echo "🔴 Invalid suite groups (selected=$selected):$manifest_errors" >&2
+  exit 1
+fi
+if $coverage_only; then exit 0; fi
 
 [[ -x "$ROOT/bin/aiwork-timeout" ]] || { printf '%s: 少了 %s ⇒ 拒绝派发\n' "$(basename "$0")" "$ROOT/bin/aiwork-timeout" >&2; exit 78; }
 
@@ -84,16 +115,13 @@ fi
 # Missing-component/coverage checks above remain usable in minimal deployments.
 TEST_SETTINGS="$(dirname "${BASH_SOURCE[0]}")/../tests/_test_settings.py"
 if ! python3 "$TEST_SETTINGS" owned; then
-  exec python3 "$TEST_SETTINGS" --isolated bash "$0" "$@"
+  exec python3 "$TEST_SETTINGS" --isolated bash "$0" "${runner_args[@]}"
 fi
 
-timings=false
-if [[ "${1:-}" == "--timings" ]]; then
-  timings=true
-fi
 names=(); rcs=(); summaries=(); outs=()
 for entry in "${SUITES[@]}"; do
-  IFS='|' read -r name runner path <<< "$entry"
+  IFS='|' read -r name runner path suite_group <<< "$entry"
+  [[ -z "$group" || "$suite_group" == "$group" ]] || continue
   if [[ ! -f "$path" ]]; then
     names+=("$name"); rcs+=(127); summaries+=("判据文件不见了:$path"); outs+=("")
     continue
@@ -126,10 +154,6 @@ for i in "${!names[@]}"; do
   line+=" | ${names[$i]}: ${summaries[$i]:-?}"
 done
 
-if [[ -n "$orphans" ]]; then
-  echo "🔴 有判据套件不在 SUITES 里(写了没人跑 = 从此静默腐烂):$orphans"
-  fail=$((fail+1))
-fi
 if [[ $fail -eq 0 ]]; then
   echo "✅ 工具链防锈通过${line}"
   exit 0

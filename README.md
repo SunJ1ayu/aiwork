@@ -91,11 +91,15 @@ bin/privacy-check HEAD  # 当前分支可达的全部历史，含根提交
 
 ```bash
 bash bin/rust-check-review-tooling   # THE runner: every suite below, one summary line
-bash bin/rust-check-review-tooling --coverage-only   # 只查没登记进总跑的孤儿套件
+bash bin/rust-check-review-tooling --coverage-only   # 检查套件登记与 CI 分组
+bash bin/rust-check-review-tooling --group 1 --timings   # 只跑一组，另输出每套件秒数
 ```
 
 The runner is list-driven (`SUITES`) and hard-reds when a `tests/test-*` file is
-NOT in that list — a judging suite nobody runs rots silently. Individual suites
+NOT in that list — a judging suite nobody runs rots silently. Each entry also
+assigns its suite to one CI group; missing, invalid or duplicate assignments fail
+before execution. CI runs those four groups in parallel, each retaining the
+network guard; omitting `--group` still runs the entire list. Individual suites
 still run standalone (`bash tests/test-subcodex.sh`); each one first reruns
 itself with no egress inside a network namespace, and refuses to run (78)
 if isolation cannot be verified. Details: `tests/_no-egress.sh` and

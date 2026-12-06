@@ -9,8 +9,17 @@ on:
 permissions:
   contents: read
 
+# PRs share a group by number; push runs get unique groups and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   review-tooling:
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +28,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Check complete suite registration and grouping
+        run: bash bin/rust-check-review-tooling --coverage-only --group ${{ matrix.group }}
       - name: Run the offline suite inside a real network namespace
         run: |
           if ! command -v unshare >/dev/null || ! command -v nsenter >/dev/null || ! command -v ip >/dev/null; then
@@ -33,4 +44,4 @@ jobs:
           # isolating the process.
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sudo --preserve-env=PATH,GITHUB_WORKSPACE,GITHUB_SHA,CI \
-            bash -c 'cd "$GITHUB_WORKSPACE" && exec bash bin/rust-check-review-tooling --timings'
+            bash -c 'cd "$GITHUB_WORKSPACE" && exec bash bin/rust-check-review-tooling --timings --group ${{ matrix.group }}'
