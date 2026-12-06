@@ -12,6 +12,7 @@
 set -uo pipefail
 ROOT="$(dirname "$(/usr/bin/dirname "$(/bin/realpath "$0")")")"
 
+# One entry per suite: name|runner|path|CI group.
 SUITES=(
   "suite-audit|python3|$ROOT/tests/test_suite_audit.py|1"
   "task-types|python3|$ROOT/tests/test_task_types.py|2"
