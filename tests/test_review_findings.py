@@ -5,8 +5,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _no_egress  # noqa: F401,E402
 
-import copy
 import json
+import importlib
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,7 +14,6 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'bin'))
-import _review_findings as findings
 
 
 def finding(severity='P1', cause=None):
@@ -35,6 +34,12 @@ def report(items):
 
 
 class FindingsTest(unittest.TestCase):
+    def setUp(self):
+        # Keep inventory discovery possible on the pre-feature baseline, so
+        # the cases themselves record the missing contract rather than audit.
+        global findings
+        findings = importlib.import_module('_review_findings')
+
     def test_complete_p1_p2_and_empty(self):
         for items in ([finding()], [finding('P2')], [finding(), finding('P2')], []):
             with self.subTest(items=items):
@@ -55,6 +60,36 @@ class FindingsTest(unittest.TestCase):
                      '```aiwork-findings\n{"version":1,"findings":[]}'):
             with self.subTest(text=text):
                 self.assertEqual(findings.parse_findings(text)['status'], 'invalid')
+
+    def test_json_and_fence_edge_cases(self):
+        self.assertEqual(findings.parse_findings(report([]).replace('\n', '\r\n'))['status'], 'ok')
+        for payload in ('{"version":1,"version":1,"findings":[]}',
+                        '{"version":true,"findings":[]}',
+                        '{"version":1,"findings":[{"extra":1e999}]}',
+                        '{"version":1,"findings":[NaN]}'):
+            self.assertEqual(findings.parse_findings('```aiwork-findings\n' + payload + '\n```')['status'],
+                             'invalid')
+
+    def test_archived_records_survive_temporary_directory_cleanup(self):
+        from _review_result import sha256_file
+        with tempfile.TemporaryDirectory() as retained:
+            destination = Path(retained) / 'run-1'
+            with tempfile.TemporaryDirectory() as temporary:
+                result = Path(temporary) / 'result.json'
+                result.write_text('{"run_id":"run-1"}')
+                source = Path(temporary) / 'report.md'
+                source.write_text(report([finding()]))
+                findings.save_findings(result, source)
+                context = dict(repository='example/repo', number=1, head='a' * 40, leg='subcodex')
+                findings.archive_findings(result, source, destination, context)
+            saved = json.loads((destination / 'result.findings.json').read_text())
+            self.assertEqual(saved['status'], 'ok')
+            self.assertEqual(saved['report_sha256'], sha256_file(destination / 'report.md'))
+            self.assertEqual(saved['result_sha256'], sha256_file(destination / 'result.json'))
+            self.assertEqual(json.loads((destination / 'context.json').read_text()), context)
+            with self.assertRaises(OSError):
+                findings.archive_findings(destination / 'result.json', destination / 'report.md',
+                                           destination, context)
 
     def test_p1_missing_cause_is_preserved(self):
         item = finding()
@@ -90,6 +125,11 @@ class FindingsTest(unittest.TestCase):
             self.assertEqual(findings.parse_findings(report([item]))['status'], 'incomplete')
         for value in (None, [], 'P1'):
             self.assertEqual(findings.parse_findings(report([value]))['status'], 'incomplete')
+        for key, value in (('severity', 'P0'), ('trigger', ''), ('rule', []),
+                           ('cause', None), ('cause', dict(kind='old_lines', path='bin/a.py'))):
+            item = finding()
+            item[key] = value
+            self.assertEqual(findings.parse_findings(report([item]))['status'], 'incomplete')
 
     def test_prompt_example_and_parser_share_contract(self):
         from test_review_pr import load_script
@@ -135,6 +175,21 @@ class FindingsTest(unittest.TestCase):
                 again = subprocess.run(command, text=True, capture_output=True)
                 self.assertEqual(again.returncode, 0, again.stderr)
                 self.assertEqual(json.loads(findings.sidecar_path(result).read_text()), saved)
+
+    def test_missing_report_and_bad_encoding_are_diagnostic_data(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = Path(temporary) / 'result.json'
+            result.write_text('{}')
+            findings.save_findings(result, None)
+            parsed = json.loads(findings.sidecar_path(result).read_text())
+            self.assertEqual(parsed['status'], 'missing')
+            self.assertIsNone(parsed['report_sha256'])
+            source = Path(temporary) / 'report.md'
+            source.write_bytes(b'\xff')
+            findings.save_findings(result, source)
+            parsed = json.loads(findings.sidecar_path(result).read_text())
+            self.assertEqual(parsed['status'], 'invalid')
+            self.assertEqual(parsed['errors'], [dict(field='report', code='encoding')])
 
 
 if __name__ == '__main__':
