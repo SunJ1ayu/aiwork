@@ -87,6 +87,10 @@ if ! python3 "$TEST_SETTINGS" owned; then
   exec python3 "$TEST_SETTINGS" --isolated bash "$0" "$@"
 fi
 
+timings=false
+if [[ "${1:-}" == "--timings" ]]; then
+  timings=true
+fi
 names=(); rcs=(); summaries=(); outs=()
 for entry in "${SUITES[@]}"; do
   IFS='|' read -r name runner path <<< "$entry"
@@ -100,6 +104,7 @@ for entry in "${SUITES[@]}"; do
   if [[ "$runner" = python3 ]]; then
     command=("$runner" "$ROOT/tests/_suite_audit.py" "$path")
   fi
+  started=$SECONDS
   out="$("$ROOT/bin/aiwork-timeout" "${SUITE_TIMEOUT:-1800}" "${command[@]}" 2>&1)"; rc=$?
   if [[ "$runner" = python3 && $rc -eq 0 ]] && ! printf '%s\n' "$out" | grep -Eq '^Ran [1-9][0-9]* tests? in '; then
     rc=1
@@ -108,6 +113,7 @@ Python suite did not report any executed tests"
   fi
   if [[ $rc -eq 124 ]]; then out="$out
 （超时:超过 ${SUITE_TIMEOUT:-1800}s 没跑完,当红处理）"; fi
+  if $timings; then printf "suite-seconds %s %s\n" "$name" "$((SECONDS-started))" >&2; fi
   s="$(printf '%s\n' "$out" | grep -oE 'total: [0-9]+ passed, [0-9]+ failed' | tail -1)"
   [[ -z "$s" ]] && s="$(printf '%s\n' "$out" | tail -1)"
   names+=("$name"); rcs+=("$rc"); summaries+=("$s"); outs+=("$out")

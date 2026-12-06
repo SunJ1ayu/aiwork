@@ -33,4 +33,4 @@ jobs:
           # isolating the process.
           sudo git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sudo --preserve-env=PATH,GITHUB_WORKSPACE,GITHUB_SHA,CI \
-            bash -c 'cd "$GITHUB_WORKSPACE" && exec bash bin/rust-check-review-tooling'
+            bash -c 'cd "$GITHUB_WORKSPACE" && exec bash bin/rust-check-review-tooling --timings'
