@@ -161,6 +161,7 @@
 - **结论只看 P1**:有 P1 ⇒ `Conclusion: BLOCK`;判断得了、没有 P1 ⇒ `Conclusion: PASS`,P2 / P3 写在正文里当建议。
 - **上下文不够**:判断不了有没有 P1 ⇒ `Conclusion: NEEDS_MORE_INFO`,写清缺什么;它不算 PASS。
 - 每条 P1 写清:在哪个文件哪几行、怎么触发、实际得到什么、应该得到什么。
+- 报告结尾附结构化发现清单，格式见 [清单契约](bin/_review_findings.py)；评审任务书从同一契约生成填写要求。依据：[业主决定 A](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7454085612)。防的是报告只有自由文字，后续程序读不到发现依据和本单起因；删掉会使清单只靠任务书临时约定。
 
 ### 3. 核实与五级证据
 

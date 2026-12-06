@@ -200,6 +200,12 @@ bin/aiwork-config runtime subcodex effort
 
 ## 评审运行目录
 
+`review-pr` 在本机数据目录 `logs/<run_id>/` 保留每条腿的 `result.json`、`report.md`、`result.findings.json`
+和关联仓库、PR、head、腿的 `context.json`，成功发布后也保留。保留期见 [数据目录登记](bin/_aiwork_config.py)；
+[清单契约](bin/_review_findings.py) 定义任务书与解析规则。`result.findings.json` 保存解析状态 `ok`、`missing`、
+`invalid` 或 `incomplete`、原清单、逐字段诊断及报告和结果的摘要；读取方须核对摘要。
+它不改变 ReviewLegResult v2、评审结论或发布资格，不能把缺清单当成没有发现。归档结果保留原证据引用，不用它重算覆盖资格。
+
 `kimi-review-home/config.toml` 和 `hooks/guard.mjs` 是版本控制中的种子；`subkimi` 在运行期 home 渲染模型和 guard 命令占位符。
 每次渲染配置和 guard，另写 CLI 的只读 agent profile；credentials 链接到 Kimi CLI 自己的凭证目录。缺少 `kimi-code.json` 时拒跑并提示先用 kimi 登录。
 `submimo` 和 `subdeepseek-agent` 每次创建临时 `CLAUDE_CONFIG_DIR`，禁用会话持久化，随评审副本一起删除；凭证只经子进程环境传入，不写 Claude Code 设置。Linux MiMo 也禁用项目设置、MCP 和技能。

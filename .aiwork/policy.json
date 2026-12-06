@@ -72,6 +72,7 @@
     "bin/_review-reader-context.sh",
     "bin/_review-workspace.sh",
     "bin/_review_dispatch.mjs",
+    "bin/_review_findings.py",
     "bin/_review_result.py",
     "bin/_secret-shapes",
     "bin/_secret_shapes.py",
