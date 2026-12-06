@@ -23,7 +23,7 @@ bad() { printf '  FAIL: %s\n' "$1"; FAIL=$((FAIL+1)); }
 work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/tests"
 # 静默 cp 会把"少抄了一个文件"变成"守卫没生效但judge照跑" ⇒ 一律不吞错。
-cp "$IMPL" "$work/bin/"
+cp "$IMPL" "$ROOT/bin/_review_findings.py" "$work/bin/"
 cp "$ORACLE" "$ROOT/tests/_no_egress.py" "$ROOT/tests/_test_settings.py" "$work/tests/"
 mkdir -p "$work/tests/fixtures"
 cp "$ROOT/tests/fixtures/verdict-lines.json" "$work/tests/fixtures/"

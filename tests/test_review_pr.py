@@ -951,6 +951,12 @@ class ReviewPrTests(unittest.TestCase):
             calls["emit"] = command
             if emit_failure:
                 raise self.review.ReviewError("result producer failed")
+            from _review_findings import save_findings
+            result_path = Path(command[command.index('--result') + 1])
+            report_path = Path(command[command.index('--report') + 1])
+            result_path.write_text(json.dumps(result))
+            report_path.write_text(report)
+            save_findings(result_path, report_path)
             return ""
 
         def fake_leg(command, **kwargs):

@@ -628,7 +628,7 @@ class ReliabilityTests(unittest.TestCase):
                 if missing_agent and name == leg + '-agent':
                     continue
                 (bin_dir / name).touch()
-            for helper in ('_python', '_programs.sh', '_review_result.py'):
+            for helper in ('_python', '_programs.sh', '_review_result.py', '_review_findings.py'):
                 shutil.copy2(BIN / helper, bin_dir / helper)
             (bin_dir / 'privacy-check').symlink_to(BIN / 'privacy-check')
 

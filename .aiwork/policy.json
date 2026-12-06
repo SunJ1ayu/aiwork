@@ -45,6 +45,7 @@
     "bin/rust-check-review-tooling",
     "bin/aiwork-timeout",
     "bin/_review_result.py",
+    "bin/_review_findings.py",
     "bin/_review-platform.sh",
     "bin/_python",
     "bin/_programs.sh",
