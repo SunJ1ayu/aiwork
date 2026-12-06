@@ -16,4 +16,7 @@ while read -r local_ref local_oid remote_ref remote_oid; do
     revisions+=("^$remote_oid")
   fi
   "$BIN/privacy-check" "${revisions[@]}"
+  # Missing Node or an advisory failure must never weaken privacy enforcement.
+  node "$BIN/review-tier-hint.mjs" "$remote" "$local_oid" "$remote_oid" || \
+    printf '评审档位：这次判断不了（提示程序无法运行）；仅提示，不影响推送。\n' >&2
 done
