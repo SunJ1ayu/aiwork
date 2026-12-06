@@ -56,6 +56,16 @@ def policy_response(policy):
             'content': base64.encodebytes(json.dumps(policy).encode()).decode()}
 
 
+def emitted_artifacts(command, result, report):
+    """A mocked emitter must supply the same files consumed by retention."""
+    from _review_findings import save_findings
+    result_path = Path(command[command.index('--result') + 1])
+    report_path = Path(command[command.index('--report') + 1])
+    result_path.write_text(json.dumps(result))
+    report_path.write_text(report)
+    save_findings(result_path, report_path)
+
+
 def published_review(body, *, head='a' * 40, state='COMMENTED',
                      login=CI_POLICY['reviewer_bot'], user_type='Bot'):
     return {'commit_id': head, 'state': state, 'body': body,
@@ -951,12 +961,7 @@ class ReviewPrTests(unittest.TestCase):
             calls["emit"] = command
             if emit_failure:
                 raise self.review.ReviewError("result producer failed")
-            from _review_findings import save_findings
-            result_path = Path(command[command.index('--result') + 1])
-            report_path = Path(command[command.index('--report') + 1])
-            result_path.write_text(json.dumps(result))
-            report_path.write_text(report)
-            save_findings(result_path, report_path)
+            emitted_artifacts(command, result, report)
             return ""
 
         def fake_leg(command, **kwargs):
@@ -2273,6 +2278,8 @@ grep -q -F -- "$3" "$clone/$4"
                         raise self.review.ReviewError('git failed: authoritative main is offline')
                     return authority['sha'] + '\trefs/heads/main\n'
                 return real_run(command, **kwargs)
+            if '--result' in command:
+                emitted_artifacts(command, result, 'Finding\nConclusion: PASS')
             return ""
 
         stdout, stderr = io.StringIO(), io.StringIO()
