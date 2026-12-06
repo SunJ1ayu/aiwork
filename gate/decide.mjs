@@ -235,9 +235,8 @@ export function parseDowngradeRecord(r, head) {
 }
 
 // 汇总记录的唯一读取：轮数显示只调用这里，白名单不再把任何汇总记录当作放行依据。
-// 返回每个 head 最早的一条可信记录（byHead）、全部可信记录、上限，以及读不清的原因。
-// 别人写的、旧 head 的记录留在 byHead 的各 head 下，由调用方只看当前 head；改写过、格式错误、
-// 字段冲突的记录不进 byHead，只让轮数显示读不清，不提供合并结论。
+// 返回每个 head 各类最早的一条可信记录（byHead）、全部可信记录、上限，以及读不清的原因。
+// 各 head 的历史记录只用于轮数显示；改写、格式错误或同类冲突只让读数不清，不提供合并结论。
 const reviewRecordOrder = (a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id;
 function readSummaryRecords(reviews, config) {
   const limit = config.limit ?? DEFAULT_MODIFICATION_ROUND_LIMIT;
@@ -269,16 +268,17 @@ function readSummaryRecords(reviews, config) {
       continue;
     }
     const key = JSON.stringify([v.next_step, v.has_p1, task]);
-    const previous = byHead.get(v.head_sha);
+    const group = JSON.stringify([v.head_sha, v.next_step]);
+    const previous = byHead.get(group);
     if (previous && previous.key !== key) {
       markUnclear(r, "同一个 head 的记录互相冲突");
-      conflicted.add(v.head_sha);
-      byHead.delete(v.head_sha);
+      conflicted.add(group);
+      byHead.delete(group);
       continue;
     }
-    if (conflicted.has(v.head_sha)) continue;
+    if (conflicted.has(group)) continue;
     const record = { key, value: v, at: r.submitted_at, id: r.id };
-    if (!previous || reviewRecordOrder(record, previous) < 0) byHead.set(v.head_sha, record);
+    if (!previous || reviewRecordOrder(record, previous) < 0) byHead.set(group, record);
   }
   return { limit, byHead, records: [...byHead.values()], unclear };
 }
