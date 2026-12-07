@@ -1,7 +1,7 @@
 """Versioned findings contract, prompt, and non-blocking report diagnostics.
 
-This records what the leg wrote. It does not check causes against a diff, infer
-missing fields, or decide publication/coverage eligibility.
+Parsing records what the leg wrote without inferring missing fields. CAUSES
+also owns each kind's matching semantics, invoked only by the publisher.
 """
 from __future__ import annotations
 
@@ -20,13 +20,32 @@ VERSION = 1
 FENCE = 'aiwork-findings'
 SEVERITIES = ('P1', 'P2', 'P3')
 LOCATION = dict(path='仓库相对路径', line_start='正整数起始行号', line_end='正整数结束行号（含）')
+def _line_cause(side):
+    def matches(cause, change, lines):
+        paths = {change.path}
+        if change.status == 'R':
+            paths.add(change.old_path)
+        elif change.status == 'C' and side == 'old':
+            paths = {change.old_path}
+        start, end = cause.get('line_start'), cause.get('line_end')
+        return (cause.get('path') in paths and type(start) is int and type(end) is int
+                and 0 < start <= end and any(start <= line <= end for line in lines[side]))
+    return matches
+
+
 CAUSES = {
-    'new_lines': ('新增或修改行，使用新文件行号', LOCATION),
-    'old_lines': ('删除行或删除块，使用旧文件行号', LOCATION),
-    'added_file': ('本单新增文件', dict(path=LOCATION['path'])),
-    'deleted_file': ('本单删除文件', dict(path=LOCATION['path'])),
-    'renamed_file': ('本单改名文件，path 为新路径', dict(path=LOCATION['path'], old_path='旧仓库相对路径')),
+    'new_lines': ('新增或修改行，使用新文件行号；改名文件路径可写旧名或新名', LOCATION, _line_cause('new')),
+    'old_lines': ('删除行或删除块，使用旧文件行号；改名文件路径可写旧名或新名', LOCATION, _line_cause('old')),
+    'modified_file': ('本单改了这个已有文件，仅限本次 diff 没有文字行号（二进制内容或只改权限）；普通文本须写行号', dict(path=LOCATION['path']),
+                      lambda c, ch, lines: ch.status in ('M', 'T') and c.get('path') == ch.path and not lines['old'] and not lines['new']),
+    'added_file': ('本单新增文件', dict(path=LOCATION['path']),
+                   lambda c, ch, lines: ch.status in ('A', 'C') and c.get('path') == ch.path),
+    'deleted_file': ('本单删除文件', dict(path=LOCATION['path']),
+                     lambda c, ch, lines: ch.status == 'D' and c.get('path') == ch.path),
+    'renamed_file': ('本单改名文件，path 为新路径', dict(path=LOCATION['path'], old_path='旧仓库相对路径'),
+                     lambda c, ch, lines: ch.status == 'R' and c.get('path') == ch.path and c.get('old_path') == ch.old_path),
 }
+
 FIELDS = dict(severity=' / '.join(SEVERITIES), location=LOCATION,
               trigger='非空文字：怎么触发', rule='非空文字：规矩文件及具体条款')
 EXAMPLE = dict(version=VERSION, findings=[])
@@ -42,7 +61,7 @@ def requirement() -> str:
         + '\n每条 P1 另须 cause：指出本单改动里引起问题的位置；kind 只能取下列键，'
         '并填写该种类列出的所有字段。P2 / P3 可省略 cause。\n'
         + json.dumps({kind: dict(meaning=meaning, fields=fields)
-                      for kind, (meaning, fields) in CAUSES.items()}, ensure_ascii=False, indent=2)
+                      for kind, (meaning, fields, _matches) in CAUSES.items()}, ensure_ascii=False, indent=2)
         + '\n位置行号包含首尾，结束不得早于起始。下面是没有发现时的示例；有发现时用实际证据填数组：\n'
         + '```' + FENCE + '\n' + json.dumps(EXAMPLE, ensure_ascii=False, indent=2) + '\n```\n'
     )
@@ -65,6 +84,11 @@ def _path(value):
             and all(part not in ('', '.', '..') for part in value.split('/')))
 
 
+def findings_block(report: str):
+    """Locate the terminal block used by parsing and publication rewriting."""
+    return re.search(r'^```' + FENCE + r'\r?\n(.*?)\r?\n```[ \t]*\s*\Z', report, re.M | re.S)
+
+
 def parse_findings(report: str) -> dict:
     parsed = dict(schema_version=VERSION, status='missing', findings=None, errors=[])
 
@@ -81,7 +105,7 @@ def parse_findings(report: str) -> dict:
     if len(starts) != 1:
         error('report', 'fence')
         return parsed
-    match = re.search(r'^```' + FENCE + r'\r?\n(.*?)\r?\n```[ \t]*\s*\Z', report, re.M | re.S)
+    match = findings_block(report)
     if match is None:
         error('report', 'fence')
         return parsed

@@ -53,7 +53,16 @@
     "tests/test_aiwork_gate*.mjs",
     "tests/test-aiwork-gate.sh",
     "templates/aiwork-gate.yml",
-    "templates/aiwork-review-ping.yml"
+    "templates/aiwork-review-ping.yml",
+    "bin/_aiwork_config.py",
+    "bin/_family_availability.py",
+    "bin/_leg_session.py",
+    "bin/_review_ci.py",
+    "bin/_review_dispatch.py",
+    "bin/_review_publication_filter.py",
+    "bin/_secret_shapes.py",
+    "bin/_review_publication_metadata.py",
+    "gate/publication-filter-schema.json"
   ],
   "high_min_families": 2,
   "modification_rounds": {
@@ -95,7 +104,12 @@
     "bin/label-dispatch",
     "bin/_label_dispatch.py",
     "bin/_task_admission.py",
-    "bin/_family_availability.py"
+    "bin/_family_availability.py",
+    "bin/_review_ci.py",
+    "bin/_review_dispatch.py",
+    "bin/_review_publication_filter.py",
+    "bin/_review_publication_metadata.py",
+    "gate/publication-filter-schema.json"
   ],
   "review_dispatch": {
     "targets": {

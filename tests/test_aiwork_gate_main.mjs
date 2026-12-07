@@ -370,9 +370,7 @@ test("整机:没传 AIWORK_POLICY_PATH → 不读 main.mjs 相对路径上的 po
   try {
     const gateDir = join(root, ".github", "aiwork-gate");
     mkdirSync(gateDir, { recursive: true });
-    for (const name of readdirSync(new URL("../gate/", import.meta.url)).filter(name => name.endsWith(".mjs"))) {
-      cpSync(new URL(`../gate/${name}`, import.meta.url), join(gateDir, name));
-    }
+    cpSync(new URL("../gate/", import.meta.url), gateDir, { recursive: true });
     mkdirSync(join(root, ".aiwork"));
     writeFileSync(join(root, ".aiwork", "policy.json"), JSON.stringify({ ...policy, check_name: "from-relative" }));
     const { code, out } = await runMain(gh.url, { AIWORK_POLICY_PATH: "" }, join(gateDir, "main.mjs"));

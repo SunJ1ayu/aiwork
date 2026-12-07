@@ -82,7 +82,9 @@ def snapshot_git(commands):
         if "merge-base" in command:
             return "c" * 40
         if "--binary" in command:
-            return "patch"
+            return ("diff --git a/src/a.py b/src/a.py\n"
+                    "--- a/src/a.py\n+++ b/src/a.py\n"
+                    "@@ -0,0 +1 @@\n+added\n")
         if kwargs.get("binary"):
             if "--numstat" in command:
                 return b"1\t0\tsrc/a.py\0"
@@ -877,7 +879,8 @@ class ReviewPrTests(unittest.TestCase):
                                  report="Finding\nConclusion: PASS", private_terms='unused\n', data_setup=None, ci=None,
                                  checkout_error=False, expire_during_leg=False,
                                  publication_failure=None, retry_publish=False, retry_change=None,
-                                 existing_reviews=None, reviewer_policy=None):
+                                 existing_reviews=None, reviewer_policy=None, snapshot_diff="diff",
+                                 snapshot_changes=None, result_verdict="PASS"):
         """Exercise committed source readers and task, with offline Git transport and review leg."""
         calls = {"github_writes": [], "public_reads": [], "source_reads": [], "leg_runs": 0}
         rules = "# aiwork main 规则\r\n必须以此为准。\r\n"
@@ -981,7 +984,7 @@ class ReviewPrTests(unittest.TestCase):
 
         result = {
             "process": {"state": "exited", "exit_code": leg_exit},
-            "verdict": "PASS", "failure_kind": "none", "degraded": False,
+            "verdict": result_verdict, "failure_kind": "none", "degraded": False,
             "evidence": {"completeness": "complete"},
             "view": {"delivery_state": view_state},
             "model": {"requested": model_used, "invoked": model_used, "reported": None},
@@ -1059,7 +1062,8 @@ class ReviewPrTests(unittest.TestCase):
                     patch.object(self.review, "github", side_effect=fake_github), \
                     patch.object(self.review, "pr_state", side_effect=fake_pr_state) as state, \
                     patch.object(self.session, "snapshot", return_value=(
-                        repo, "c" * 40, ["src/a.py"], "diff", [])) as snapshot, \
+                        repo, "c" * 40, ["src/a.py"], snapshot_diff,
+                        [] if snapshot_changes is None else snapshot_changes)) as snapshot, \
                     patch.object(self.session, "load_result", return_value=result), \
                     patch.object(self.session, "review_report", return_value=report), \
                     patch.object(self.review.subprocess, "run", side_effect=fake_leg), \
@@ -1092,6 +1096,28 @@ class ReviewPrTests(unittest.TestCase):
             calls['archive_modes'] = [p.stat().st_mode & 0o777 for p in failures.iterdir()] if failures.exists() else []
             calls['temporary_exists'] = Path(calls.get('temporary', '/nonexistent')).exists()
         return rc, calls, stdout.getvalue(), stderr.getvalue()
+
+    def test_publication_filters_the_exact_snapshot_diff_and_changes(self):
+        import hashlib
+        diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n'
+        changes = [self.session.Change('M', 'a', None, 1, 1,
+                    hashlib.sha256(diff.encode()).hexdigest())]
+        finding = dict(severity='P1', location=dict(path='a', line_start=1, line_end=1),
+                       trigger='call', rule='rules')
+        report = 'Evidence\nConclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
+            dict(version=1, findings=[finding])) + '\n```'
+        with patch.object(self.review, 'filter_report', wraps=self.review.filter_report) as filtering:
+            rc, calls, stdout, stderr = self.run_main_with_leg_result(
+                'gpt-5.6', report=report, snapshot_diff=diff,
+                snapshot_changes=changes, result_verdict='BLOCK')
+        self.assertEqual(rc, 0, stderr)
+        self.assertIs(filtering.call_args.args[2], diff)
+        self.assertIs(filtering.call_args.args[3], changes)
+        body = calls['posted_body']
+        self.assertIn('Conclusion: PASS', body)
+        self.assertNotIn('Conclusion: BLOCK', body)
+        self.assertIn('"verdict":"PASS"', body)
+        self.assertIn(json.dumps(self.review.publication_metadata([0]), separators=(',', ':'))[1:-1], body)
 
     def test_publication_retry_succeeds_without_another_model_call(self):
         for failure in ('token', 'post'):
@@ -1410,7 +1436,10 @@ class ReviewPrTests(unittest.TestCase):
                 self.assertEqual(calls['github_writes'], [])
                 self.assertEqual(stdout, '')
                 if terms:
-                    self.assertIn('review-body.md:7 私人词第 1 条', stderr)
+                    saved = next(iter(calls['archives'].values()))['review-body.md'].decode()
+                    line = next(i for i, text in enumerate(saved.splitlines(), 1)
+                                if terms.strip() in text)
+                    self.assertIn(f'review-body.md:{line} 私人词第 1 条', stderr)
                     self.assertNotIn(terms.strip(), stderr)
                 else:
                     self.assertIn('请建立并填写本机私人词表', stderr)
@@ -1875,13 +1904,16 @@ grep -q -F -- "$3" "$clone/$4"
         commands = []
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(self.session, "run", side_effect=snapshot_git(commands)):
-            _, base, files, *_rest = self.session.snapshot(FAKE_TOKEN, pr, Path(temporary),
+            _, base, files, diff, changes = self.session.snapshot(FAKE_TOKEN, pr, Path(temporary),
                                                          repository="SunJ1ayu/aiwork")
         fetch = next(command for command in commands if "fetch" in command)
         self.assertIn("https://github.com/SunJ1ayu/aiwork.git", fetch)
         self.assertNotIn("https://github.com/SunJ1ayu/OpenDesign.git", fetch)
         self.assertIn("refs/heads/main:refs/aiwork/main", fetch)
         self.assertEqual((base, files), ("c" * 40, ["src/a.py"]))
+        import hashlib
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].diff_sha256, hashlib.sha256(diff.encode()).hexdigest())
 
     def test_snapshot_fetch_is_time_bounded_and_stays_on_the_measured_transport(self):
         # 评审机 2026-11-21 实测（issue #193）：同一份快照默认 HTTP/2 十次只成三次、
@@ -2297,11 +2329,12 @@ grep -q -F -- "$3" "$clone/$4"
             tool = root / "tool"
             tool.mkdir()
             shutil.copytree(ROOT / "bin", tool / "bin", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.copytree(ROOT / "gate", tool / "gate")
             write_platform_probe(tool / "bin")
             shutil.copy2(ROOT / ".gitignore", tool / ".gitignore")
             (tool / 'REVIEW-RULES.md').write_text('rules\n')
             git(tool, "init", "-q", "-b", "main")
-            git(tool, "add", "bin", ".gitignore", 'REVIEW-RULES.md')
+            git(tool, "add", "bin", "gate", ".gitignore", 'REVIEW-RULES.md')
             git(tool, "commit", "-qm", "tool")
             bare = root / "origin.git"
             real_subprocess_run(["git", "init", "--bare", "-q", str(bare)], check=True)

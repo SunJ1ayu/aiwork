@@ -594,3 +594,14 @@ else:
 `], {cwd:directory,input:JSON.stringify(sample),encoding:'utf8'});
   assert.equal(python.trim(), 'rejected');
 });
+
+test('发布入口直接导入的仓内模块全部受判卷面和high保护', () => {
+  const imports = [...new Set(sameDirectoryImports('bin/review-pr', read('bin/review-pr')))]
+    .filter(exists);
+  assert.ok(imports.length > 0);
+  const current = policy();
+  for (const path of imports) {
+    assert.ok(matchAny(current.judging_surface, path), `发布入口依赖未受判卷面保护: ${path}`);
+    assert.ok(matchAny(current.high, path), `发布入口依赖未受high保护: ${path}`);
+  }
+});

@@ -196,6 +196,8 @@ Actions 被关、environment 等审批、检出/API 失败时，定时任务也�
 
 `post_merge_check` 只控制直接合并后的巡检抽查比例（`all`、`sample` 配 `sample_every`、`off`；未配置按 `all`）；查什么、记在哪见 `workflow/skills/patrol/SKILL.md`「合并后抽查」。
 
+发布前核对与改级的规则见 [REVIEW-RULES 第二节](../REVIEW-RULES.md)。有关改级的评审仍按原资格计数，直接合并另等待汇总核实；机器字段格式见 [发布元数据定义](publication-filter-schema.json)。
+
 ### 汇总降级
 
 评审腿判 BLOCK、汇总核实后降为 P2 时，汇总账号在当前 head（或关卡核实过的干净同步沿用来源提交）上的一条 COMMENT 评审里放一个 `aiwork-downgrade` 记录围栏（格式见 `workflow/skills/summary/SKILL.md`「汇总降级」），写明核实过程（跑过什么、为什么不算 P1）和被降级的评审编号。
