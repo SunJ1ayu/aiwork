@@ -60,7 +60,9 @@
     "bin/_review_ci.py",
     "bin/_review_dispatch.py",
     "bin/_review_publication_filter.py",
-    "bin/_secret_shapes.py"
+    "bin/_secret_shapes.py",
+    "bin/_review_publication_metadata.py",
+    "bin/_review_publication_schema.json"
   ],
   "high_min_families": 2,
   "modification_rounds": {
@@ -105,7 +107,9 @@
     "bin/_family_availability.py",
     "bin/_review_ci.py",
     "bin/_review_dispatch.py",
-    "bin/_review_publication_filter.py"
+    "bin/_review_publication_filter.py",
+    "bin/_review_publication_metadata.py",
+    "bin/_review_publication_schema.json"
   ],
   "review_dispatch": {
     "targets": {

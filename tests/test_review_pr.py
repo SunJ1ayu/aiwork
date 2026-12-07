@@ -1117,7 +1117,7 @@ class ReviewPrTests(unittest.TestCase):
         self.assertIn('Conclusion: PASS', body)
         self.assertNotIn('Conclusion: BLOCK', body)
         self.assertIn('"verdict":"PASS"', body)
-        self.assertIn('aiwork-publication-filter', body)
+        self.assertIn(json.dumps(self.review.publication_metadata([0]), separators=(',', ':'))[1:-1], body)
 
     def test_publication_retry_succeeds_without_another_model_call(self):
         for failure in ('token', 'post'):

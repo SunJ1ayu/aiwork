@@ -196,7 +196,7 @@ Actions 被关、environment 等审批、检出/API 失败时，定时任务也�
 
 `post_merge_check` 只控制直接合并后的巡检抽查比例（`all`、`sample` 配 `sample_every`、`off`；未配置按 `all`）；查什么、记在哪见 `workflow/skills/patrol/SKILL.md`「合并后抽查」。
 
-发布前核对与改级的规则见 [REVIEW-RULES 第二节](../REVIEW-RULES.md)。有关改级的评审仍按原资格计数，直接合并另等待汇总核实。
+发布前核对与改级的规则见 [REVIEW-RULES 第二节](../REVIEW-RULES.md)。有关改级的评审仍按原资格计数，直接合并另等待汇总核实；机器字段格式见 [发布元数据定义](../bin/_review_publication_schema.json)。
 
 ### 汇总降级
 

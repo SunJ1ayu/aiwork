@@ -56,7 +56,7 @@ class PublicationFilterTests(unittest.TestCase):
                                    trigger='调用', rule='规则')
                     report = 'Conclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
                         dict(version=1, findings=[finding])) + '\n```'
-                    body, verdict = filter_report(report, 'BLOCK', diff, changes)
+                    body, verdict, indices = filter_report(report, 'BLOCK', diff, changes)
                     self.assertEqual(verdict, 'BLOCK' if retained else 'PASS')
                     self.assertEqual('已按 P2 发布' in body, not retained)
             valid = dict(severity='P1', cause=cases[0][0],
@@ -72,14 +72,14 @@ class PublicationFilterTests(unittest.TestCase):
                        trigger='正常调用', rule='REVIEW-RULES.md 第二节')
         report = '发现问题\nConclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
             dict(version=1, findings=[finding])) + '\n```\n'
-        body, verdict = filter_report(report, 'BLOCK', '')
+        body, verdict, indices = filter_report(report, 'BLOCK', '')
         self.assertEqual(verdict, 'PASS')
         self.assertIn('未指明本单起因、已按 P2 发布', body)
         self.assertNotIn('Conclusion: BLOCK', body)
 
     def test_unreadable_list_keeps_block(self):
         for report in ('Conclusion: BLOCK', 'Conclusion: BLOCK\n```aiwork-findings\nbroken\n```'):
-            body, verdict = filter_report(report, 'BLOCK', '')
+            body, verdict, indices = filter_report(report, 'BLOCK', '')
             self.assertEqual(verdict, 'BLOCK')
             self.assertTrue(body.startswith(report))
             self.assertIn('清单读不出，没核对', body)

@@ -1290,8 +1290,8 @@ sys.path.insert(0,'bin')
 from _review_publication_filter import filter_report
 f=dict(severity='P1',location=dict(path='a.py',line_start=1,line_end=1),trigger='调用',rule='规则')
 r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
-body,verdict=filter_report(r,'BLOCK','')
-print(body+'\\n\x60\x60\x60json\\n'+json.dumps(dict(verdict=verdict,head_sha='${HEAD}',model='gpt-5-codex',family='openai',completeness='complete'))+'\\n\x60\x60\x60')`;
+body,verdict,indices=filter_report(r,'BLOCK','')
+print(body+'\\n\x60\x60\x60json\\n'+json.dumps(dict(verdict=verdict,head_sha='${HEAD}',model='gpt-5-codex',family='openai',completeness='complete',**__import__('_review_publication_metadata').publication_metadata(indices)))+'\\n\x60\x60\x60')`;
   const body = execFileSync('python3', ['-c', script], {cwd: new URL('..', import.meta.url), encoding:'utf8'});
   assert.deepEqual(conclusionLines(body), ['PASS']);
   assert.equal(parseReviewBlock(body).value.verdict, 'PASS');
@@ -1312,7 +1312,8 @@ test('修改唯一机器人定义时发布改级守卫同步识别新账号', as
   const {decide: changedDecide} = await import('data:text/javascript;base64,' + Buffer.from(mutated).toString('base64'));
   const reviews = twoFamilies();
   reviews[0].login = 'replacement-review[bot]';
-  reviews[0].body += '\n```aiwork-publication-filter\n{"version":1,"downgraded":[0]}\n```\n';
+  const field = JSON.parse(read('../bin/_review_publication_schema.json')).field;
+  reviews[0].body = review({[field]:[0]}).body;
   const result = changedDecide(facts({reviews}), downgradePolicy);
   assert.equal(result.conclusion, 'success', result.summary);
   assert.equal(result.direct_merge.ok, false, result.summary);
@@ -1345,7 +1346,7 @@ with tempfile.TemporaryDirectory() as directory:
 f.pop('cause')
 prose='内联提及 \x60\x60\x60aiwork-findings 后还有完整分析和证据'
 r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
-body,verdict=filter_report(r,'BLOCK','')
+body,verdict,indices=filter_report(r,'BLOCK','')
 assert prose in body,body
 assert verdict=='PASS'
 `;
@@ -1360,7 +1361,7 @@ from _review_publication_filter import filter_report
 f=dict(severity='P1',location=dict(path='a',line_start=1,line_end=1),trigger='t',rule='r')
 prose='提及 \x60\x60\x60aiwork-findings 之后的分析必须保留'
 r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
-body,verdict=filter_report(r,'BLOCK','')
+body,verdict,indices=filter_report(r,'BLOCK','')
 assert prose in body,body
 assert verdict=='PASS'
 `], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
@@ -1397,7 +1398,7 @@ with tempfile.TemporaryDirectory() as directory:
  def check(cause,expected='BLOCK',text=diff,rows=changes):
   f=dict(severity='P1',location=dict(path='mode',line_start=1,line_end=1),trigger='t',rule='r',cause=cause)
   r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
-  body,verdict=filter_report(r,'BLOCK',text,rows)
+  body,verdict,indices=filter_report(r,'BLOCK',text,rows)
   assert verdict==expected,(cause,verdict,body)
   return body
  for name in names:check(dict(kind='new_lines',path=name,line_start=2,line_end=2))
@@ -1417,11 +1418,80 @@ test('引用发布改级标题或标记不阻止普通PR直接合并', () => {
   for (const quote of [
     '引用：## 未指明本单起因、已按 P2 发布',
     '> ## 未指明本单起因、已按 P2 发布',
-    '> ```aiwork-publication-filter\n> {"version":1,"downgraded":[0]}\n> ```',
-    '````text\n```aiwork-publication-filter\n{"version":1,"downgraded":[0]}\n```\n````',
+    '> ```publisher-field-example\n> {"version":1,"downgraded":[0]}\n> ```',
+    '````text\n```publisher-field-example\n{"version":1,"downgraded":[0]}\n```\n````',
   ]) {
     const reviews = twoFamilies();
     reviews[0].body += '\n' + quote;
     assert.equal(decide(facts({reviews}), downgradePolicy).direct_merge.ok, true, quote);
+  }
+});
+
+test('真发布链的结论块改级字段不受评审Markdown影响', async () => {
+  const {execFileSync} = await import('node:child_process');
+  const script = `import sys,json,importlib.machinery,importlib.util
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+loader=importlib.machinery.SourceFileLoader('publication_test','bin/review-pr')
+spec=importlib.util.spec_from_loader(loader.name,loader);publisher=importlib.util.module_from_spec(spec);loader.exec_module(publisher)
+task=publisher.task_text(1,dict(head=dict(sha='a'*40,ref='feature'),base=dict(sha='b'*40,ref='main')),'c'*40,['new'],'diff','rules','risks',rules_sha='d'*40,repository='owner/repo',changes=[publisher.Change('R','new','old',1,1)],ci='CI')
+assert '\"old\" → \"new\"' in task,task
+results=[]
+for prose in ['analysis','\x60\x60\x60\\nanalysis','~~~\\nanalysis','quote ## 未指明本单起因、已按 P2 发布 and downgraded_findings','\x60\x60\x60json\\n{ "downgraded_findings":[99] }\\n\x60\x60\x60']:
+ for downgraded in [False,True]:
+  items=[dict(severity='P1',location=dict(path='a',line_start=1,line_end=1),trigger='t',rule='r')] if downgraded else []
+  report=prose+'\\nConclusion: '+('BLOCK' if downgraded else 'PASS')+'\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=items))+'\\n\x60\x60\x60'
+  filtered,verdict,indices=filter_report(report,'BLOCK' if downgraded else 'PASS','')
+  block=dict(verdict=verdict,head_sha='${HEAD}',model='gpt-5-codex',family='openai',completeness='complete')
+  body=publisher.build_body('test','gpt-5-codex',filtered,block,downgraded=indices)
+  results.append(dict(body=body,downgraded=downgraded))
+print(json.dumps(results))`;
+  const results = JSON.parse(execFileSync('python3',['-c',script],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
+  for (const item of results) {
+    const reviews = twoFamilies();
+    reviews[0].body = item.body;
+    const result = decide(facts({reviews}), downgradePolicy);
+    assert.equal(result.conclusion,'success',result.summary);
+    assert.equal(result.direct_merge.ok,!item.downgraded,item.body);
+  }
+});
+
+test('改名起因两种路径均认，CAUSES新增未实现种类会报错', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('python3',['-c',`import sys,hashlib
+sys.path.insert(0,'bin')
+from _leg_session import Change
+from _review_findings import CAUSES
+from _review_publication_filter import changed_locations,cause_in_diff
+text='diff --git a/old b/new\\n--- a/old\\n+++ b/new\\n@@ -1,3 +1,3 @@\\n keep\\n-old\\n+new\\n keep\\n'
+change=Change('R','new','old',1,1,hashlib.sha256(text.encode()).hexdigest())
+files=changed_locations(text,[change])
+for kind in ['old_lines','new_lines']:
+ for path in ['old','new']:
+  assert cause_in_diff(dict(kind=kind,path=path,line_start=2,line_end=2),files),(kind,path)
+from _review_publication_metadata import publication_metadata
+for invalid in [None,False,0,'',{},[0,0],[-1],[0.5],[True],['0'],[9007199254740992]]:
+ try: publication_metadata(invalid)
+ except ValueError: pass
+ else: raise AssertionError(invalid)
+CAUSES['future_kind']=('new kind',dict(path='path'))
+try: cause_in_diff(dict(kind='future_kind',path='new'),files)
+except (ValueError,AssertionError): pass
+else: raise AssertionError('new unimplemented kind silently accepted or downgraded')
+`],{cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('改级字段非法时宁挡不放，缺省旧记录与合法空数组兼容', () => {
+  const {field} = JSON.parse(read('../bin/_review_publication_schema.json'));
+  for (const value of [null, false, 0, '', {}, [0,0], [-1], [0.5], [true], ['0'], [Number.MAX_SAFE_INTEGER+1]]) {
+    const reviews=twoFamilies();
+    reviews[0]=review({[field]:value});
+    const result=decide(facts({reviews}),downgradePolicy);
+    assert.equal(result.conclusion,'success',result.summary);
+    assert.equal(result.direct_merge.ok,false,JSON.stringify(value));
+  }
+  for (const value of [undefined, []]) {
+    const reviews=twoFamilies();reviews[0]=review({[field]:value});
+    assert.equal(decide(facts({reviews}),downgradePolicy).direct_merge.ok,true);
   }
 });
