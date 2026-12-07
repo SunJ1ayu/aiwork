@@ -2334,7 +2334,7 @@ grep -q -F -- "$3" "$clone/$4"
             shutil.copy2(ROOT / ".gitignore", tool / ".gitignore")
             (tool / 'REVIEW-RULES.md').write_text('rules\n')
             git(tool, "init", "-q", "-b", "main")
-            git(tool, "add", "bin", ".gitignore", 'REVIEW-RULES.md')
+            git(tool, "add", "bin", "gate", ".gitignore", 'REVIEW-RULES.md')
             git(tool, "commit", "-qm", "tool")
             bare = root / "origin.git"
             real_subprocess_run(["git", "init", "--bare", "-q", str(bare)], check=True)
