@@ -39,7 +39,7 @@ class TaskSafety(unittest.TestCase):
         backend.pages = lambda *a: []
         backend.content = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'}}
         backend.api = lambda *a: {'number': 1, 'body': '', 'user': {'login': 'owner'}}
-        backend.editors = lambda *a: {0: []}
+        backend.editors = lambda *a: {('body', 0): []}
         with patch.object(d, 'command') as command:
             with self.assertRaisesRegex(ValueError, 'task_'):
                 backend.post(self_candidate())
@@ -179,7 +179,7 @@ class TaskSafety(unittest.TestCase):
             if path == 'pulls/2/reviews': return [review]
             return []
         backend.pages = pages
-        backend.editors = lambda p, n, pull: {0: [], 10: []}
+        backend.editors = lambda p, n, pull: {('body', 0): [], ('review', 10): []}
         with patch.object(d, 'command') as command:
             with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
                 backend.post(self_candidate())
@@ -208,7 +208,7 @@ class TaskSafety(unittest.TestCase):
         backend.api = lambda p, path: pr if path == 'issues/2' else issue
         backend.pages = lambda p, path: ([{'event': 'cross-referenced', 'source': {'issue': source}}]
                                          if path.endswith('/timeline') else [])
-        backend.editors = lambda p, n, pull: {0: []}
+        backend.editors = lambda p, n, pull: {('body', 0): []}
         with self.assertRaisesRegex(ValueError, 'task_declaration_invalid'):
             backend.admission(self_candidate())
         pr['state'] = 'closed'
@@ -318,7 +318,7 @@ class TaskSafety(unittest.TestCase):
                   '## 任务单\n类型 `model-evaluation`（任务类型定义 `version` 1）'}
         backend.api = lambda *a: {'id': 11, 'number': 1, 'user': {'login': 'owner'}, 'body': ''}
         backend.pages = lambda p, path: [ticket] if path.endswith('/comments') else []
-        backend.editors = lambda *a: {0: [], 1: []}
+        backend.editors = lambda *a: {('body', 0): [], ('comment', 1): []}
         c = self_candidate()
         c['event']['label']['name'] = 'aiwork:task:openai'
         return backend, c
@@ -744,7 +744,8 @@ class EditRecordFetch(unittest.TestCase):
         created = '2026-12-02T12:00:00Z'
         forged = [self.record('intruder', '2026-12-02T13:00:00Z'), self.record('owner', created)]
         backend = d.Backend({})
-        backend.content = lambda *a: {'owner': 'owner'}
+        backend.content = lambda *a: {'owner': 'owner',
+                                      'modification_rounds': {'summary_account': 'summary'}}
         pr = {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'},
               'user': {'login': 'owner'}, 'body': ''}
         issue = {'number': 1, 'user': {'login': 'owner'},
