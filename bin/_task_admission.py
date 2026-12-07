@@ -56,6 +56,36 @@ def unfenced(body):
     return '\n'.join(lines)
 
 
+def editors(node):
+    """Verified editor logins of one content body, or None when unknown.
+
+    node is a GitHub GraphQL content node (issue, comment, PR or review) carrying
+    createdAt, lastEditedAt and userContentEdits{totalCount, pageInfo?, nodes}
+    with every page already merged into nodes; each record carries editedAt,
+    deletedAt and editor{login}. Untouched content yields []. An edit record whose
+    editedAt equals the content createdAt reaches back to creation and proves the
+    list complete; records that stop short of creation, still paginate, lost an
+    editor or were deleted cannot be attributed and are unknown.
+    """
+    edits = node.get('userContentEdits') or {}
+    records = edits.get('nodes') or []
+    if type(edits.get('totalCount')) is not int or edits['totalCount'] != len(records):
+        return None
+    if (edits.get('pageInfo') or {}).get('hasNextPage'):
+        return None
+    if node.get('lastEditedAt') is None:
+        return [] if not records else None
+    created = node.get('createdAt')
+    if not created or not any(record.get('editedAt') == created for record in records):
+        return None
+    logins = []
+    for record in records:
+        if record.get('deletedAt') or not (record.get('editor') or {}).get('login'):
+            return None
+        logins.append(record['editor']['login'].lower())
+    return logins
+
+
 def declaration(carriers, policy):
     """Machine declaration contract (also the writing format for delegate).
 
@@ -68,11 +98,28 @@ def declaration(carriers, policy):
     per carrier by publication time (IDs break ties only within the same channel);
     require all carriers' declarations to agree. Missing, malformed or conflicting
     declarations fail closed; legacy tickets have no implicit default.
+
+    Entries also carry 'editors': the verified list of body-edit editor logins
+    from editors(), [] when untouched, None or absent when the edit history
+    cannot be attributed. Only the trusted accounts' own content counts as
+    instruction, and only while its body is untouched or every recorded editor
+    is that entry's own author; an edit by any other account, or an edit record
+    that cannot be attributed, fails closed for the whole admission
+    (task_edited_by_other / task_edits_unreadable). Content posted by anyone
+    else is reference data in any case, edited or not.
     """
     trusted = {policy['owner'].lower()}
     summary = policy.get('modification_rounds', {}).get('summary_account')
     if summary:
         trusted.add(summary.lower())
+    for entries in carriers:
+        for entry in entries:
+            login = (entry.get('user') or {}).get('login', '').lower()
+            if login not in trusted:
+                continue
+            attribution = entry.get('editors')
+            require(isinstance(attribution, list), 'task_edits_unreadable')
+            require(all(editor == login for editor in attribution), 'task_edited_by_other')
     declarations = []
     for entries in carriers:
         # Ignore fenced summary records and examples before locating the ticket.

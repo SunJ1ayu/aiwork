@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 
 import _family_availability
-from _task_admission import AdmissionError, declaration, installation_safe, task_type
+from _task_admission import AdmissionError, declaration, editors as verified_editors, installation_safe, task_type
 from _aiwork_config import builder_families, builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
@@ -360,6 +360,58 @@ class Backend:
             if len(batch)<100:return result
             page+=1
 
+    def graphql(self, project, query, variables):
+        repo=project['repo']
+        self.operation={'repo':repo,'path':'graphql','action':'github_read'}
+        if repo not in self.tokens:
+            self.tokens[repo]=command(project['token_command']).strip()
+            if not self.tokens[repo]:raise ValueError('empty reader credential')
+        req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps(
+            {'query':query,'variables':variables}).encode(),headers={
+            'Authorization':'Bearer '+self.tokens[repo],'Accept':'application/vnd.github+json',
+            'Content-Type':'application/json','User-Agent':'aiwork-label-source'})
+        with self.open.open(req,timeout=30) as response:body=json.load(response)
+        if not isinstance(body,dict) or body.get('errors') or not isinstance(body.get('data'),dict):
+            raise ValueError('invalid GitHub GraphQL response')
+        return body['data']
+
+    EDIT=('databaseId createdAt lastEditedAt userContentEdits(first:100){totalCount '
+          'pageInfo{hasNextPage endCursor} nodes{editedAt deletedAt editor{login}}}')
+
+    def editors(self, project, number, pull):
+        """{carrier entry id: verified editor logins or None} for one issue or PR.
+
+        Bodies use id 0; comments and reviews use their database id. Reading the
+        edit history needs only the access the source already has; any failure or
+        unattributable record leaves that entry unknown instead of passing.
+        """
+        owner,name=project['repo'].split('/',1)
+        collection='pullRequest' if pull else 'issue'
+        query=('query($owner:String!,$name:String!,$number:Int!,$comments:String,$reviews:String){'
+               'repository(owner:$owner,name:$name){'+collection+'(number:$number){'+self.EDIT+
+               ' comments(first:100,after:$comments){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'+
+               (' reviews(first:100,after:$reviews){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'
+                if pull else '')+'}}}')
+        found={}
+        after={'comments':None,'reviews':None}
+        while True:
+            root=(self.graphql(project,query,dict({'owner':owner,'name':name,'number':number},**after))
+                  .get('repository') or {}).get(collection)
+            if not isinstance(root,dict):raise ValueError('invalid GitHub GraphQL response')
+            found.setdefault(0,verified_editors(root))
+            pending=False
+            for field in ('comments','reviews') if pull else ('comments',):
+                page=root.get(field) or {}
+                for entry in page.get('nodes') or []:
+                    if isinstance(entry,dict) and entry.get('databaseId') is not None:
+                        found[entry['databaseId']]=verified_editors(entry)
+                info=page.get('pageInfo') or {}
+                if info.get('hasNextPage'):
+                    if not info.get('endCursor'):raise ValueError('invalid GitHub GraphQL response')
+                    after[field]=info['endCursor'];pending=True
+                else:after[field]=None
+            if not pending:return found
+
     def observe(self,state):
         rows=[]
         self.observation_errors=[]
@@ -432,7 +484,12 @@ class Backend:
             raise AdmissionError('task_policy_read_failed') from None
         issue = self.api(project, issue_path(n))
         comments = self.pages(project, issue_path(n, COMMENTS_SUFFIX))
-        carriers = [[dict(issue, id=0), *comments]]
+        try:
+            edits = self.editors(project, n, False)
+        except Exception:
+            raise AdmissionError('task_edits_unreadable') from None
+        carriers = [[dict(issue, id=0, editors=edits.get(0)),
+                     *[dict(entry, editors=edits.get(entry.get('id'))) for entry in comments]]]
         related = []
         seen_prs = set()
         for event in self.pages(project, issue_path(n, '/timeline')):
@@ -454,7 +511,13 @@ class Backend:
                                if review.get('state') == 'COMMENTED']
                 except Exception:
                     raise AdmissionError('task_reviews_read_failed') from None
-                carriers.append([dict(pr, id=0), *pr_comments, *reviews])
+                try:
+                    pr_edits = self.editors(project, pr['number'], True)
+                except Exception:
+                    raise AdmissionError('task_edits_unreadable') from None
+                carriers.append([dict(pr, id=0, editors=pr_edits.get(0)),
+                                 *[dict(entry, editors=pr_edits.get(entry.get('id'))) for entry in pr_comments],
+                                 *[dict(entry, editors=pr_edits.get(entry.get('id'))) for entry in reviews]])
                 related.append({'pull_request': pr, 'comments': pr_comments, 'reviews': reviews})
         name, version = declaration(carriers, policy)
         path = Path(project.get('task_types_path',
