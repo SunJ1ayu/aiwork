@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-SCHEMA = json.loads(Path(__file__).with_name('_review_publication_schema.json').read_text())
+SCHEMA = json.loads((Path(__file__).resolve().parent.parent / 'gate/publication-filter-schema.json').read_text())
 FIELD = SCHEMA['field']
 
 

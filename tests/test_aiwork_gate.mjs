@@ -1312,7 +1312,7 @@ test('修改唯一机器人定义时发布改级守卫同步识别新账号', as
   const {decide: changedDecide} = await import('data:text/javascript;base64,' + Buffer.from(mutated).toString('base64'));
   const reviews = twoFamilies();
   reviews[0].login = 'replacement-review[bot]';
-  const field = JSON.parse(read('../bin/_review_publication_schema.json')).field;
+  const field = JSON.parse(read('../gate/publication-filter-schema.json')).field;
   reviews[0].body = review({[field]:[0]}).body;
   const result = changedDecide(facts({reviews}), downgradePolicy);
   assert.equal(result.conclusion, 'success', result.summary);
@@ -1482,7 +1482,7 @@ else: raise AssertionError('new unimplemented kind silently accepted or downgrad
 });
 
 test('改级字段非法时宁挡不放，缺省旧记录与合法空数组兼容', () => {
-  const {field} = JSON.parse(read('../bin/_review_publication_schema.json'));
+  const {field} = JSON.parse(read('../gate/publication-filter-schema.json'));
   for (const value of [null, false, 0, '', {}, [0,0], [-1], [0.5], [true], ['0'], [Number.MAX_SAFE_INTEGER+1]]) {
     const reviews=twoFamilies();
     reviews[0]=review({[field]:value});

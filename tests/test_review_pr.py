@@ -2329,6 +2329,7 @@ grep -q -F -- "$3" "$clone/$4"
             tool = root / "tool"
             tool.mkdir()
             shutil.copytree(ROOT / "bin", tool / "bin", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            shutil.copytree(ROOT / "gate", tool / "gate")
             write_platform_probe(tool / "bin")
             shutil.copy2(ROOT / ".gitignore", tool / ".gitignore")
             (tool / 'REVIEW-RULES.md').write_text('rules\n')

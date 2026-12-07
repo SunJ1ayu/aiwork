@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-const schema = JSON.parse(readFileSync(new URL("../bin/_review_publication_schema.json", import.meta.url), "utf8"));
+const schema = JSON.parse(readFileSync(new URL("./publication-filter-schema.json", import.meta.url), "utf8"));
 
 // Legacy reviews omit the field. Malformed new metadata must never permit
 // automatic merging, even though it does not change review coverage.
