@@ -774,7 +774,8 @@ class FallbackDispatchTests(unittest.TestCase):
                      historical_families=['deepseek','moonshot'])
         state['fallback']=dict(required=True,ready=True,done=False)
         calls=[]
-        def run(leg,model,head):
+        def run(leg,model,head,*,purpose):
+            self.assertEqual(purpose,'fallback')
             calls.append(leg)
             state['fallback'].update(done=True,ready=False)
             return dict(ok=True)

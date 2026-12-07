@@ -387,7 +387,7 @@ test("M10 只看合并标签自己的记录:业主贴了之后 Builder 又贴了
   assert.deepEqual(merges(r.calls), [[10, HEAD]]);
 });
 
-test("轮数显示复用既有读取和分页，不增接口；同 head 每个 PR 的信号都保留，不挡合并", async () => {
+test("轮数与兜底复用既有读取和分页；修过或读不清的 PR 等待兜底", async () => {
   const roundPolicy = { ...policy, modification_rounds: { limit: 1, summary_account: "summary-user" } };
   const summary = (head, id = 20, body = null) => ({ id, user: { login: "summary-user", type: "User" },
     state: "COMMENTED", commit_id: head, submitted_at: "2026-09-29T10:00:00Z",
@@ -404,12 +404,13 @@ test("轮数显示复用既有读取和分页，不增接口；同 head 每个 P
     const before = await run(recorder(), prsApi(oldCalls, prs), {merger:{async merge(){}}});
     const after = await run(recorder(), prsApi(newCalls, prs), { policy: roundPolicy, merger: { async merge(n) { merged.push(n); } } });
     assert.deepEqual(newCalls, oldCalls, "包括请求数量、路径、顺序都和旧策略相同");
-    assert.equal(after[0].title, before[0].title);
+    const needsFallback = variant === stopped || variant.some(r=>r.lastEditedAt || r.body.includes('invalid'));
+    assert.equal(after[0].title, needsFallback ? 'PR #10:不放行:等待同一 head 的兜底全审完成' : before[0].title);
     assert.match(after[0].summary, /PR #10[^\n]*轮数：/);
     assert.match(after[0].summary, /PR #11[^\n]*轮数：未知/);
     if (variant === stopped) assert.match(after[0].summary, /PR #10[^\n]*停：交业主/);
     else assert.doesNotMatch(after[0].summary, /停：交业主/);
-    assert.deepEqual(merged, [10], "包括停信号和读不清都不挡原有的合并请求");
+    assert.deepEqual(merged, needsFallback ? [] : [10], "修过或读不清时不漏兜底，其余仍按原合并条件");
   }
 });
 

@@ -3,7 +3,7 @@ import hashlib
 import copy
 import json
 import re
-from _review_findings import parse_findings, findings_block, CAUSES
+from _review_findings import parse_findings, findings_block, CAUSES, FALLBACK_KINDS
 from _review_result import VERDICT_LINE_RE
 from _leg_session import diff_sections, ReviewError
 
@@ -62,7 +62,7 @@ def cause_in_diff(cause, files):
     return any(matches(cause, change, lines) for change, lines in files)
 
 
-def filter_report(report, verdict, diff, changes=()):
+def filter_report(report, verdict, diff, changes=(), *, fallback=False):
     parsed = parse_findings(report)
     # Missing cause is deliberately recoverable; other malformed fields retain
     # the original verdict instead of turning broken data into a passing vote.
@@ -80,9 +80,19 @@ def filter_report(report, verdict, diff, changes=()):
         return report + '\n\n清单读不出，没核对。\n', verdict, []
     downgraded = []
     for index, finding in enumerate(findings):
-        if finding['severity'] == 'P1' and not cause_in_diff(finding.get('cause'), files):
-            downgraded.append(dict(index=index, original=finding.copy(),
-                                   reason='未写起因' if 'cause' not in finding else '起因不在本单改动里'))
+        if finding['severity'] != 'P1':
+            continue
+        kind = finding.get('fallback_kind')
+        evidence = finding.get('fallback_evidence')
+        qualified = cause_in_diff(finding.get('cause'), files)
+        reason = '未写起因' if 'cause' not in finding else '起因不在本单改动里'
+        if fallback:
+            if kind not in FALLBACK_KINDS or not isinstance(evidence, str) or not evidence.strip():
+                qualified, reason = False, '未指明兜底允许的拦截情况及证据'
+            elif kind != 'introduced':
+                qualified = True
+        if not qualified:
+            downgraded.append(dict(index=index, original=finding.copy(), reason=reason))
             finding['severity'] = 'P2'
     if not downgraded:
         return report, verdict, []

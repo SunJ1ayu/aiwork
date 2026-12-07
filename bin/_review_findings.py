@@ -46,6 +46,22 @@ CAUSES = {
                      lambda c, ch, lines: ch.status == 'R' and c.get('path') == ch.path and c.get('old_path') == ch.old_path),
 }
 
+# 兜底清单的补充字段由任务书和发布器共用；其余清单格式保持兼容。
+FALLBACK_KINDS = {
+    'interaction': '不同轮次的改动之间接不上',
+    'regression': '此前修好的 P1 又坏了',
+    'introduced': '按决定 A 确属本单引入的新 P1',
+}
+
+
+def fallback_requirement():
+    return ('这是兜底全审：通读当前 head 的完整 PR 改动。只在以下三类情况给 P1；'
+            '其余新发现按 P2 记，不开新一轮。每条 P1 在清单里另写 fallback_kind 和'
+            '非空 fallback_evidence，说明跨轮次接不上、旧 P1 复发或本单新起因的具体证据。'
+            'introduced 仍须按决定 A 填 cause；其他两类也保留清单的 cause 要求。\n'
+            + json.dumps(FALLBACK_KINDS, ensure_ascii=False) + '\n')
+
+
 FIELDS = dict(severity=' / '.join(SEVERITIES), location=LOCATION,
               trigger='非空文字：怎么触发', rule='非空文字：规矩文件及具体条款')
 EXAMPLE = dict(version=VERSION, findings=[])
