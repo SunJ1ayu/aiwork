@@ -1,6 +1,6 @@
 #!/bin/sh
 """exec" "$(/usr/bin/dirname "$(/bin/realpath "$0")")/_python" "$0" "$@"
-Check Git additions and metadata, the current tree, or selected local files."""
+Check Git additions and metadata, unpublished commits, the current tree, or selected local files."""
 import argparse
 import json
 import os
@@ -93,10 +93,12 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--all', action='store_true', help='tracked and non-ignored working tree files')
     mode.add_argument('--files', nargs='+', metavar='PATH', help='selected local files, before git add')
+    mode.add_argument('--unpublished', action='store_true',
+                      help='commits on local branches and tags that no remote has')
     parser.add_argument('revisions', nargs='*', help='Git range (BASE..HEAD); HEAD checks all history')
     args = parser.parse_args()
-    if bool(args.revisions) == bool(args.all or args.files):
-        parser.error('指定提交范围、--all 或 --files 三者之一')
+    if bool(args.revisions) == bool(args.all or args.files or args.unpublished):
+        parser.error('指定提交范围、--all、--files 或 --unpublished 四者之一')
     try:
         terms_path = Path(subprocess.check_output([str(BIN / 'aiwork-config'), 'path', 'private-terms'],
                                                  text=True).strip())
@@ -119,6 +121,14 @@ def main():
             paths = git('ls-files', '-co', '--exclude-standard', '-z').split(b'\0')
             for path in sorted(set(paths) - {b''}):
                 scanner.file(path.decode('utf-8', errors='replace'))
+        elif args.unpublished:
+            # 没推上去的提交 = 本地分支和标签上有、所有远端都没有的那些；换 ref 名绕不过去。
+            # 空仓库里 HEAD 不存在，rev-list 不能带它。
+            revisions = ['--branches', '--tags', '--not', '--remotes']
+            if subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD'],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
+                revisions = ['HEAD'] + revisions
+            scanner.commits(revisions)
         else:
             scanner.commits(args.revisions)
         for path, number, kind in sorted(scanner.hits):

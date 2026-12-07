@@ -22,7 +22,8 @@ GitHub `main` 是 aiwork 的源码准本。改动流程见 [workflow/CLAUDE.md](
   removed.
 - Local working files stay in the machine data directory outside this checkout.
   里面有哪些东西见 `bin/_aiwork_config.py` 的登记表。This repository is
-  public: never commit private content.
+  public: pushing private content is refused by the system check
+  (`bin/gh-app-token` mints no write token until `bin/privacy-check` passes).
 
 ## Layout
 
@@ -77,18 +78,23 @@ chmod 600 ~/.config/aiwork/private-terms
 # 自己编辑 private-terms，一行一个私人词；不要提交词表。
 bin/privacy-check origin/main..HEAD
 bin/privacy-check --all
+bin/privacy-check --unpublished  # 没推上去的提交；换写令牌前系统跑的就是这个
 bin/privacy-check --files kimi-review-home/config.toml kimi-review-home/hooks/guard.mjs
 bin/privacy-check HEAD  # 当前分支可达的全部历史，含根提交
 ```
 
-`aiwork-config path private-terms` 定位本机词表；词表缺失时检查失败，空表只检查密钥形状。
+`aiwork-config path private-terms` 定位本机词表；词表缺失或读不到时检查失败（不放行），空表只检查密钥形状。
 范围检查每个提交新增的行、新增文件路径、提交说明、作者和提交者的名字与邮箱；
-`--all` 检查当前已跟踪和未忽略的工作树文件（包括路径）。钩子检查实际推送的提交，删除分支不检查。
+`--all` 检查当前已跟踪和未忽略的工作树文件（包括路径）；`--unpublished` 检查没推上去的提交
+（本地分支和标签上有、任何远端都没有的），只看这些，不重扫已发布的旧历史。
+钩子检查实际推送的提交，删除分支不检查。
 新分支以本机已获取的远端 refs 排除已有历史；没有远端 refs 时检查全部历史。
 隐私检查通过后，钩子运行 `bin/review-tier-hint.mjs`，读取远端 main 策略并复用 `gate/review-plan.mjs` 提示推送前后的评审档位；需要 Node.js 和远端读取连接。首次推送显示新档位，升档列出触发文件；无法判断时只报原因，不影响推送。
 命中只报 `文件:行号` 和类型，路径本身命中时隐藏路径；路径用 `:0`，提交元数据用 `commit/<SHA>/<字段>:行号`。
 返回码 `0` 为干净，`1` 为命中，`2` 为检查失败。密钥形状只有 `bin/_secret-shapes` 一份定义，供日志脱敏和检查共用。
-不许用 `--no-verify` 绕过；误报修改本机词表或在运行时拼接测试夹具。
+带私人内容的推送由系统检查拒绝：`bin/gh-app-token` 换出能写仓库内容的令牌前跑 `bin/privacy-check --unpublished`，
+命中、或本机词表缺失/读不到，都不换令牌（fail-closed），原因只报分类和 `文件:行`，不回显原文；
+`--no-verify` 跳过钩子也躲不开换令牌这道。误报修改本机词表或在运行时拼接测试夹具。
 
 ```bash
 bash bin/rust-check-review-tooling   # THE runner: every suite below, one summary line

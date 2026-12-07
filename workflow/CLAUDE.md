@@ -16,7 +16,7 @@
 
 跨任务的组合、记录与续接见[多步任务计划](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-plans.md)。
 
-所有项目都不得放任何密钥和私人信息。密钥只保存在项目外的本机设置目录（aiwork 使用 `~/.config/aiwork/`），项目通过统一入口读取。推送前由 `privacy-check` 兜底，不许用 `--no-verify` 绕过；误报就改本机私人词表或测试夹具。
+所有项目都不得放任何密钥和私人信息。密钥只保存在项目外的本机设置目录（aiwork 使用 `~/.config/aiwork/`），项目通过统一入口读取。带私人内容的推送由系统检查拒绝（入口是 `bin/gh-app-token` 换出写令牌前跑的 `bin/privacy-check --unpublished`，`--no-verify` 跳过钩子也躲不开它）；误报就改本机私人词表或测试夹具。
 
 ### PR 型任务的走法
 
@@ -85,7 +85,7 @@ review-pr PR --repo owner/name --leg LEG --retry-publish RUN_ID
 
 ## 机器人推送与开 PR
 
-执行方推送和开 PR 只用构建机器人身份，令牌只从仓库的 `bin/gh-app-token` 换，不用个人账号。
+执行方推送和开 PR 只用构建机器人身份，令牌只从仓库的 `bin/gh-app-token` 换，不用个人账号。换出能写仓库内容的令牌前，系统先查没推上去的改动（`bin/privacy-check --unpublished`）：带私人内容、或本机词表缺失/读不到就拒绝换令牌（只报分类和 `文件:行`，不回显原文），先修内容或补词表再推。
 
 家族派活的启动入口按 [派活宿主运行手册](https://github.com/SunJ1ayu/aiwork/blob/main/docs/mac-host.md#安装与本机设置) 设置 `AIWORK_BUILDER_FAMILY`。推送和开 PR 都从这个入口继承家族，核对推送者和 PR 作者对应项目策略登记的账号。评审派发的家族由程序按推送记录认定，不从执行方自报。
 
