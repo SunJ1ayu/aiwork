@@ -780,9 +780,14 @@ class FallbackDispatchTests(unittest.TestCase):
             state['fallback'].update(done=True,ready=False)
             return dict(ok=True)
         identify=lambda leg:({'a':'deepseek','b':'moonshot','c':'xiaomi','d':'openai'}[leg],None)
+        state['plan']['order'].insert(0,'bad')
+        good_identify=identify
+        def identify(leg):
+            if leg=='bad':raise ValueError('not configured')
+            return good_identify(leg)
         first=dispatch(lambda:state,identify,run)
         self.assertEqual(calls,['c'])
-        self.assertEqual(first['attempts'][0]['purpose'],'fallback')
+        self.assertEqual(first['attempts'][-1]['purpose'],'fallback')
         dispatch(lambda:state,identify,run)
         self.assertEqual(calls,['c'])
 

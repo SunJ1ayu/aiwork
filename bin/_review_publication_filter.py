@@ -87,7 +87,7 @@ def filter_report(report, verdict, diff, changes=(), *, fallback=False):
         qualified = cause_in_diff(finding.get('cause'), files)
         reason = '未写起因' if 'cause' not in finding else '起因不在本单改动里'
         if fallback:
-            if kind not in FALLBACK_KINDS or not isinstance(evidence, str) or not evidence.strip():
+            if not isinstance(kind, str) or kind not in FALLBACK_KINDS or not isinstance(evidence, str) or not evidence.strip():
                 qualified, reason = False, '未指明兜底允许的拦截情况及证据'
             elif kind != 'introduced':
                 qualified = True

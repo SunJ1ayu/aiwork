@@ -105,15 +105,15 @@ class FallbackPublicationTests(unittest.TestCase):
             git('commit','--allow-empty','-qm','base');base=git('rev-parse','HEAD')
             (root/'a.py').write_text('broken\n');git('add','.');git('commit','-qm','change');head=git('rev-parse','HEAD')
             _,diff,changes=collect_review_diff(root,base,head)
-            for kind in [None,'unrelated',*FALLBACK_KINDS]:
+            for kind in [None,'unrelated',[],{},*FALLBACK_KINDS]:
                 finding=dict(severity='P1',location=dict(path='a.py',line_start=1,line_end=1),
                     trigger='call it',rule='wrong result',cause=dict(kind='added_file',path='a.py'))
                 if kind is not None:finding.update(fallback_kind=kind,fallback_evidence='verified sequence')
                 report='Conclusion: BLOCK\n```aiwork-findings\n'+json.dumps(dict(version=1,findings=[finding]))+'\n```'
                 body,verdict,down=filter_report(report,'BLOCK',diff,changes,fallback=True)
-                self.assertEqual(verdict,'BLOCK' if kind in FALLBACK_KINDS else 'PASS')
-                self.assertEqual(down,[] if kind in FALLBACK_KINDS else [0])
-                if kind in FALLBACK_KINDS:self.assertIn(kind,fallback_requirement())
+                self.assertEqual(verdict,'BLOCK' if isinstance(kind,str) and kind in FALLBACK_KINDS else 'PASS')
+                self.assertEqual(down,[] if isinstance(kind,str) and kind in FALLBACK_KINDS else [0])
+                if isinstance(kind,str) and kind in FALLBACK_KINDS:self.assertIn(kind,fallback_requirement())
             finding.update(fallback_kind='introduced',cause=dict(kind='added_file',path='untouched.py'))
             report='Conclusion: BLOCK\n```aiwork-findings\n'+json.dumps(dict(version=1,findings=[finding]))+'\n```'
             self.assertEqual(filter_report(report,'BLOCK',diff,changes,fallback=True)[1],'PASS')

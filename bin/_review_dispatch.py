@@ -132,7 +132,7 @@ def dispatch(read_state, identify, run, *, shuffle=None, record=None):
                 candidates.clear()
             pending = sum(attempt['family'] not in state['reviewed_families']
                           for attempt in running.values())
-            available = (int(not attempts and state.get('fallback', {}).get('ready') is True)
+            available = (int(not any(a.get('status') for a in attempts) and state.get('fallback', {}).get('ready') is True)
                          if fallback else max(0, state['missing_target'] - pending))
             while available and candidates:
                 leg, family, model = candidates.pop(0)
