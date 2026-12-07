@@ -129,3 +129,42 @@ test('restored Codex candidate is available in every tier and remains independen
     }
   }
 });
+
+const summary = (sha, step, hasP1, id) => ({id, login:policy.modification_rounds.summary_account,
+  type:'User',state:'COMMENTED',commit_id:sha,submitted_at:`2026-11-10T00:00:${id}Z`,
+  body:'```aiwork-summary\n'+JSON.stringify({head_sha:sha,next_step:step,has_p1:hasP1})+'\n```'+
+    (step==='照单修'?'\n修改单\n```aiwork-summary-p1\n'+JSON.stringify({p1:[{id:'p1',location:'file:1',problem:'wrong'}]})+'\n```':'')});
+test('兜底等待当前无 P1 汇总；首轮无 P1 不派；兜底 PASS 不凑底线',()=>{
+  const f=facts(['deepseek'],['bin/tool']);
+  assert.equal(decide(f,policy).review_state.fallback.required,false);
+  f.reviews.push(summary('b'.repeat(40),'照单修',true,10));
+  let r=decide(f,policy);
+  assert.equal(r.review_state.fallback.required,true);
+  assert.equal(r.review_state.fallback.ready,false);
+  assert.equal(r.conclusion,'failure');
+  f.reviews.push(summary(head,'合并',false,11));
+  r=decide(f,policy);
+  assert.equal(r.review_state.fallback.ready,true);
+  const fallback=review('moonshot',20);
+  fallback.body=fallback.body.replace('"completeness":"complete"','"completeness":"complete","purpose":"fallback"');
+  f.reviews.push(fallback);
+  r=decide(f,policy);
+  assert.equal(r.review_state.fallback.done,true);
+  assert.deepEqual(r.review_state.pass_families,['deepseek']);
+  assert.equal(r.review_state.missing_target,1);
+  assert.equal(r.conclusion,'success');
+  f.reviews=f.reviews.filter(v=>v.id!==1);
+  r=decide(f,policy);
+  assert.equal(r.review_state.minimum_met,false);
+  assert.equal(r.conclusion,'failure');
+});
+test('汇总读不清宁可派兜底，兜底 BLOCK 仍拦，旧 head 兜底不沿用',()=>{
+  const f=facts(['deepseek','moonshot'],['bin/tool']);
+  const broken=summary('b'.repeat(40),'照单修',true,10);broken.edited_at='2026-11-11T00:00:00Z';
+  f.reviews.push(broken);
+  assert.equal(decide(f,policy).review_state.fallback.ready,true);
+  const old=review('xiaomi',20);old.commit_id='c'.repeat(40);
+  old.body=old.body.replace('"completeness":"complete"','"completeness":"complete","purpose":"fallback"');
+  f.reviews.push(old);f.synchronization={review_heads:[old.commit_id]};
+  assert.equal(decide(f,policy).review_state.fallback.done,false);
+});
