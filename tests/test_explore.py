@@ -94,7 +94,8 @@ class ExploreTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         write_platform_probe(self.bin)
-        shutil.copy2(ROOT / "bin" / "_review_result.py", self.bin / "_review_result.py")
+        for name in ("_review_result.py", "_review_findings.py"):
+            shutil.copy2(ROOT / "bin" / name, self.bin / name)
         stub = self.bin / "leg-stub"
         stub.write_text(STUB, encoding="utf-8")
         stub.chmod(0o755)

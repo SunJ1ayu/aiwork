@@ -27,6 +27,7 @@ import _leg_session
 import _review_ci
 from _review_dispatch import DispatchStopped, StopReason, dispatch
 from _review_result import ADAPTER_IDENTITIES, leg_identity, sha256_bytes
+from _review_findings import archive_findings, report_requirement
 from _aiwork_config import (
     check_app_role, ConfigError, check_programs, data_dir, data_path, prune_data, program,
 )
@@ -357,7 +358,7 @@ def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: st
         "上下文不够就指出缺口并给 NEEDS_MORE_INFO。\n\n"
         "每条发现写严重程度、file:line 证据、触发条件及影响；列出实际检查过的文件。"
         "文件证据用仓库相对路径，不要用临时目录的绝对路径或指向临时目录的链接。"
-        + CONCLUSION_REQUIREMENT + "\n\n"
+        + report_requirement(CONCLUSION_REQUIREMENT) + "\n"
         f"## {rules_repository} main 的 {rules_path}（原文，现行评审口径）\n\n"
         f"规则来源提交: {rules_sha}\n\n" + review_rules
         + "\n\n## 项目 main 的 .aiwork/accepted-risks.md（原文；不存在时为无）\n\n" + risks
@@ -365,7 +366,7 @@ def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: st
         + (ci if ci is not None else _review_ci.render(head, "未查询", {})) + "\n"
         + file_list
         + "\n" + diff_section
-        + CONCLUSION_REQUIREMENT + "\n"
+        + report_requirement(CONCLUSION_REQUIREMENT) + "\n"
     )
 
 
@@ -1040,6 +1041,13 @@ def main() -> int:
                         print(f"review-pr: {note}", file=sys.stderr)
                         continue
                     break
+                try:
+                    archive_findings(attempt_directory / 'result.json', report_path,
+                                     data_path('logs') / run_id,
+                                     dict(repository=repository, number=args.pr,
+                                          head=pr['head']['sha'], leg=selected_leg, run_id=run_id))
+                except OSError:
+                    print('review-pr: findings archive not saved; continuing publication', file=sys.stderr)
                 note_availability(result, attempt_directory)
                 model = publishable_model(result)
                 report = _leg_session.review_report(report_path)

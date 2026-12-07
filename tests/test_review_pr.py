@@ -56,6 +56,16 @@ def policy_response(policy):
             'content': base64.encodebytes(json.dumps(policy).encode()).decode()}
 
 
+def emitted_artifacts(command, result, report):
+    """A mocked emitter must supply the same files consumed by retention."""
+    from _review_findings import save_findings
+    result_path = Path(command[command.index('--result') + 1])
+    report_path = Path(command[command.index('--report') + 1])
+    result_path.write_text(json.dumps(result))
+    report_path.write_text(report)
+    save_findings(result_path, report_path)
+
+
 def published_review(body, *, head='a' * 40, state='COMMENTED',
                      login=CI_POLICY['reviewer_bot'], user_type='Bot'):
     return {'commit_id': head, 'state': state, 'body': body,
@@ -951,6 +961,7 @@ class ReviewPrTests(unittest.TestCase):
             calls["emit"] = command
             if emit_failure:
                 raise self.review.ReviewError("result producer failed")
+            emitted_artifacts(command, result, report)
             return ""
 
         def fake_leg(command, **kwargs):
@@ -1356,6 +1367,14 @@ class ReviewPrTests(unittest.TestCase):
         self.assertEqual(rc, 0, stderr)
         self.assertEqual(calls['leg_runs'], 1)
         self.assertEqual(len(calls['github_writes']), 1)
+
+    def test_findings_archive_failure_does_not_stop_review_publication(self):
+        with patch.object(self.review, 'archive_findings', side_effect=OSError('archive unavailable')):
+            rc, calls, _stdout, stderr = self.run_main_with_leg_result('gpt-5.6', dry_run=False)
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(len(calls['github_writes']), 1)
+        self.assertIn('findings', stderr)
+        self.assertNotIn('archive unavailable', stderr)
 
     def test_private_review_body_is_refused_without_echoing_report_or_leg_stderr(self):
         marker = 'private-marker'
@@ -2267,6 +2286,8 @@ grep -q -F -- "$3" "$clone/$4"
                         raise self.review.ReviewError('git failed: authoritative main is offline')
                     return authority['sha'] + '\trefs/heads/main\n'
                 return real_run(command, **kwargs)
+            if '--result' in command:
+                emitted_artifacts(command, result, 'Finding\nConclusion: PASS')
             return ""
 
         stdout, stderr = io.StringIO(), io.StringIO()

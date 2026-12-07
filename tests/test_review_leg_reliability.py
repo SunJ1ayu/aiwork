@@ -628,7 +628,7 @@ class ReliabilityTests(unittest.TestCase):
                 if missing_agent and name == leg + '-agent':
                     continue
                 (bin_dir / name).touch()
-            for helper in ('_python', '_programs.sh', '_review_result.py'):
+            for helper in ('_python', '_programs.sh', '_review_result.py', '_review_findings.py'):
                 shutil.copy2(BIN / helper, bin_dir / helper)
             (bin_dir / 'privacy-check').symlink_to(BIN / 'privacy-check')
 
@@ -725,8 +725,10 @@ class ReliabilityTests(unittest.TestCase):
         task = self.review.task_text(1, pr, self.base, ['file'], padded,
                                      'Trusted rules.', '无', rules_sha='d' * 40, repository='SunJ1ayu/aiwork')
         requirement = self.review.CONCLUSION_REQUIREMENT
-        self.assertTrue(task.endswith(requirement + "\n"))
-        self.assertGreater(task.rfind(requirement), task.rfind('```'))
+        from _review_findings import requirement as findings_requirement
+        self.assertTrue(task.endswith(findings_requirement() + "\n"))
+        self.assertGreater(task.rfind(requirement), task.index(padded) + len(padded))
+        self.assertGreater(task.rfind(findings_requirement()), task.rfind(requirement))
         self.assertEqual(
             [line for line in requirement.splitlines() if line.startswith("Conclusion:")],
             ["Conclusion: PASS", "Conclusion: BLOCK", "Conclusion: NEEDS_MORE_INFO"],
