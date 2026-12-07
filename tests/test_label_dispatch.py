@@ -3,6 +3,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import os
 import subprocess
@@ -616,22 +617,31 @@ class EditProvenance(unittest.TestCase):
         calls = []
         backend = d.Backend({})
         def graphql(project, query, variables):
-            calls.append(variables)
+            calls.append((query, variables))
             return issue_pages.pop(0)
         backend.graphql = graphql
         self.assertEqual(backend.editors(PROJECT, 1, False),
                          {0: [], 300: ['summary', 'summary'], 301: ['intruder', 'owner']})
-        self.assertEqual(calls, [{'owner': 'example', 'name': 'project', 'number': 1,
-                                  'comments': None, 'reviews': None},
-                                 {'owner': 'example', 'name': 'project', 'number': 1,
-                                  'comments': 'next', 'reviews': None}])
-        backend.graphql = lambda project, query, variables: {
-            'repository': {'pullRequest': dict(node(77, forged, '2026-12-02T13:00:00Z'),
+        self.assertEqual([variables for _, variables in calls],
+                         [{'owner': 'example', 'name': 'project', 'number': 1, 'comments': None},
+                          {'owner': 'example', 'name': 'project', 'number': 1, 'comments': 'next'}])
+        # 查询声明的变量和送出去的变量必须一致：多声明的变量 GitHub 直接拒收。
+        for query, variables in calls:
+            with self.subTest(variables=variables):
+                self.assertEqual(set(re.findall(r'\$([A-Za-z]+)', query)), set(variables))
+        pr_calls = []
+        def pr_graphql(project, query, variables):
+            pr_calls.append((query, variables))
+            return {'repository': {'pullRequest': dict(node(77, forged, '2026-12-02T13:00:00Z'),
                 comments={'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': []},
                 reviews={'pageInfo': {'hasNextPage': False, 'endCursor': None},
                          'nodes': [node(5, self_edit, '2026-12-02T13:00:00Z')]})}}
+        backend.graphql = pr_graphql
         self.assertEqual(backend.editors(PROJECT, 2, True),
                          {0: ['intruder', 'owner'], 5: ['summary', 'summary']})
+        for query, variables in pr_calls:
+            with self.subTest(variables=variables):
+                self.assertEqual(set(re.findall(r'\$([A-Za-z]+)', query)), set(variables))
 
 class Admission(unittest.TestCase):
     def plan(self, items, s=None, busy=(), stops=(), **kwargs):
