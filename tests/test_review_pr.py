@@ -1119,6 +1119,33 @@ class ReviewPrTests(unittest.TestCase):
         self.assertIn('"verdict":"PASS"', body)
         self.assertIn(json.dumps(self.review.publication_metadata([0]), separators=(',', ':'))[1:-1], body)
 
+    def test_incremental_publication_retains_old_p1_using_full_pr_diff(self):
+        import hashlib
+        from _review_scope import Scope
+        diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n'
+        changes = [self.session.Change('M', 'a', None, 1, 1,
+                    hashlib.sha256(diff.encode()).hexdigest())]
+        scope = Scope([], '', [], previous=dict(id=42, value=dict(head_sha='e' * 40)),
+                      p1=[dict(id='P1-1', location='a:1', problem='still broken')])
+        finding = dict(severity='P1', location=dict(path='a', line_start=1, line_end=1),
+                       trigger='call', rule='rules',
+                       cause=dict(kind='new_lines', path='a', line_start=1, line_end=1))
+        report = 'Evidence\nConclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
+            dict(version=1, findings=[finding])) + '\n```'
+        with patch.object(self.review._review_scope, 'review_scope', return_value=scope), \
+                patch.object(self.review, 'filter_report', wraps=self.review.filter_report) as filtering:
+            rc, calls, stdout, stderr = self.run_main_with_leg_result(
+                'gpt-5.6', report=report, snapshot_diff=diff,
+                snapshot_changes=changes, result_verdict='BLOCK')
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn('增量复审', calls['task'])
+        self.assertNotIn('+new', calls['task'])
+        self.assertEqual(calls['leg_env']['AIWORK_REVIEW_DIFF_FILE'], self.review.REVIEW_DIFF_PATH)
+        self.assertIs(filtering.call_args.args[2], diff)
+        self.assertIs(filtering.call_args.args[3], changes)
+        self.assertIn('"verdict":"BLOCK"', calls['posted_body'])
+        self.assertNotIn('已按 P2 发布', calls['posted_body'])
+
     def test_publication_retry_succeeds_without_another_model_call(self):
         for failure in ('token', 'post'):
             with self.subTest(failure=failure):
