@@ -342,3 +342,27 @@ test("破例记录示例直接读取并参与同 head 续派计数", () => {
   const task = summary(record(), {body, id:21, submitted_at:"2026-10-30T03:00:00Z"});
   assert.match(run([summary(record(HEAD, "交业主", true, "")), task]).round_line, /第 1 轮/);
 });
+
+
+test("增量复审直接复用关卡记录口径，只取最新照单修的 P1 清单", async () => {
+  const { selectPreviousReview } = await import("../bin/_review_scope.mjs");
+  const p1 = [{ id: "P1-1", location: "src/a.py:2", problem: "wrong result" }];
+  const task = "## 修改单\n```aiwork-summary-p1\n" + JSON.stringify({ p1 }) + "\n```\nPRIVATE OTHER LEG REPORT";
+  const valid = summary(record(OLD, "照单修", true, task));
+  const selected = selectPreviousReview([valid], rounds, HEAD);
+  assert.deepEqual(selected.p1, p1);
+  assert.equal(selected.record.id, valid.id);
+  assert.ok(!JSON.stringify(selected).includes("PRIVATE OTHER LEG REPORT"));
+  for (const reviews of [
+    [], [{ ...valid, login: "builder" }], [{ ...valid, edited_at: "2026-10-31T00:00:00Z" }],
+    [{ ...valid, commit_id: HEAD }], [valid, { ...valid, id: 21, body: valid.body + "different" }],
+    [summary(record(OLD))],
+  ]) {
+    const result = selectPreviousReview(reviews, rounds, HEAD);
+    assert.ok(result.reason, JSON.stringify(reviews));
+    assert.equal(result.record, undefined);
+  }
+  const newer = summary(record(OLDER, "照单修", true, task), {id: 30, submitted_at: "2026-11-01T00:00:00Z"});
+  const duplicate = { ...valid, id: 40, submitted_at: "2026-11-02T00:00:00Z" };
+  assert.equal(selectPreviousReview([duplicate, newer, valid], rounds, HEAD).record.id, 30);
+});

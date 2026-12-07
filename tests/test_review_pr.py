@@ -2453,5 +2453,66 @@ grep -q -F -- "$3" "$clone/$4"
         return rc, calls, stdout.getvalue(), stderr.getvalue(), tool_head, main_sha, reviewed_sha
 
 
+class IncrementalScopeTests(unittest.TestCase):
+    def test_task_round_trip_and_safe_fallbacks(self):
+        from _review_scope import review_scope
+        module = load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', directory, *args], text=True).strip()
+            def commit(path, content):
+                (repo / path).write_text(content)
+                git('add', '.')
+                git('commit', '-qm', path)
+                return git('rev-parse', 'HEAD')
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'Test')
+            base = commit('base', 'base\n')
+            git('checkout', '-qb', 'topic')
+            old = commit('old-p1', 'broken\n')
+            first = dict(head=dict(sha=old, ref='topic'), base=dict(sha=base, ref='main'))
+            full_files, full_diff, full_changes = module._leg_session.collect_review_diff(repo, base, old)
+            first_scope = review_scope(repo, first, base, full_files, full_diff, full_changes,
+                                       selection={'reason': '没有更早的照单修记录'})
+            task = module.compose_task(repo, number=12, pr=first, merge_base=base,
+                files=full_files, diff=full_diff, changes=full_changes, review_rules='rules',
+                risks='none', rules_sha=base, repository='fixture/project', scope=first_scope)
+            self.assertIn('完整评审', task)
+            # Advance main independently, then merge it into this PR.
+            git('checkout', '-q', 'main')
+            new_base = commit('main-only', 'not a PR change\n')
+            git('checkout', '-q', 'topic')
+            git('merge', '-qm', 'sync main', 'main')
+            head = commit('new-change', 'new PR change\n')
+            pr = dict(head=dict(sha=head, ref='topic'), base=dict(sha=new_base, ref='main'))
+            files, diff, changes = module._leg_session.collect_review_diff(repo, new_base, head)
+            selection = dict(record=dict(id=42, value=dict(head_sha=old)),
+                             p1=[dict(id='P1-1', location='old-p1:1', problem='still broken')])
+            scope = review_scope(repo, pr, new_base, files, diff, changes, selection=selection)
+            task = module.compose_task(repo, number=12, pr=pr, merge_base=new_base,
+                files=files, diff=diff, changes=changes, review_rules='rules', risks='none',
+                rules_sha=base, repository='fixture/project', scope=scope)
+            self.assertIn('增量复审', task)
+            for value in (old, head, '#42', 'old-p1:1', 'still broken', '+new PR change'):
+                self.assertIn(value, task)
+            self.assertNotIn('+broken', task)
+            self.assertNotIn('main-only', task)
+            # The old, unfixed cause is outside the incremental view, but publication
+            # must still check it against the complete PR diff.
+            finding = dict(severity='P1', location=dict(path='old-p1', line_start=1, line_end=1),
+                           trigger='read file', rule='wrong result',
+                           cause=dict(kind='added_file', path='old-p1'))
+            report = 'Conclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
+                dict(version=1, findings=[finding])) + '\n```'
+            self.assertEqual(module.filter_report(report, 'BLOCK', diff, changes)[1], 'BLOCK')
+            self.assertEqual(module.filter_report(report, 'BLOCK', scope.diff, scope.changes)[1], 'PASS')
+            # A force-pushed-away head cannot bound an incremental review.
+            bad = dict(selection, record=dict(id=42, value=dict(head_sha='f' * 40)))
+            fallback = review_scope(repo, pr, new_base, files, diff, changes, selection=bad)
+            self.assertIsNone(fallback.previous)
+            self.assertTrue(fallback.reason)
+
 if __name__ == "__main__":
     unittest.main()
