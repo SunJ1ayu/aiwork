@@ -177,6 +177,72 @@ class PrivacyTests(unittest.TestCase):
         return subprocess.run([str(ROOT / '.githooks/pre-push'), 'origin', 'unused'],
                               input=rows, cwd=self.repo, env=self.env, capture_output=True, text=True)
 
+    def test_unpublished_scans_pending_changes_and_never_rescans_published_history(self):
+        self.terms('Private-Marker\n')
+        (self.repo / 'old.txt').write_text('PRIVATE-MARKER old content\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        (self.repo / 'new.txt').write_text('clean\n')
+        self.commit()
+        self.assertEqual(self.check('--unpublished').returncode, 0)
+        (self.repo / 'new.txt').write_text('PRIVATE-MARKER\n')
+        self.commit()
+        result = self.check('--unpublished')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('new.txt:1 私人词第 1 条', result.stdout)
+        self.assertNotIn('private-marker', (result.stdout + result.stderr).casefold())
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.assertEqual(self.check('--unpublished').returncode, 0)
+
+    def test_unpublished_rejects_unregistered_key_shapes_and_hides_the_original(self):
+        self.terms()
+        secret = 'sk' + '-' + 'a' * 20
+        (self.repo / 'file.txt').write_text('safe\n' + secret + '\n')
+        self.commit()
+        result = self.check('--unpublished')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('file.txt:2 形状 sk-', result.stdout)
+        self.assertNotIn(secret, result.stdout + result.stderr)
+        self.assertIn('词表为空，只检查了密钥形状', result.stderr)
+
+    def test_unpublished_fails_closed_when_the_local_word_list_cannot_be_read(self):
+        (self.repo / 'file.txt').write_text('safe\n')
+        self.commit()
+        (self.config / 'private-terms').unlink(missing_ok=True)
+        result = self.check('--unpublished')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(str(self.config / 'private-terms'), result.stderr)
+        self.assertEqual(result.stdout, '')
+        (self.config / 'private-terms').mkdir()
+        result = self.check('--unpublished')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(str(self.config / 'private-terms'), result.stderr)
+        self.assertEqual(result.stdout, '')
+
+    def test_unpublished_covers_every_local_ref_so_swapping_refs_cannot_bypass(self):
+        self.terms('Private-Marker\n')
+        (self.repo / 'base.txt').write_text('safe\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.git('checkout', '-qb', 'other')
+        (self.repo / 'other.txt').write_text('PRIVATE-MARKER\n')
+        self.commit()
+        self.git('checkout', '-q', '-')
+        (self.repo / 'clean.txt').write_text('safe\n')
+        self.commit()
+        result = self.check('--unpublished')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('other.txt:1 私人词第 1 条', result.stdout)
+        self.assertNotIn('private-marker', (result.stdout + result.stderr).casefold())
+
+    def test_unpublished_is_clean_without_any_pending_commits(self):
+        self.terms('Private-Marker\n')
+        self.assertEqual(self.check('--unpublished').returncode, 0)
+        (self.repo / 'file.txt').write_text('safe\n')
+        self.commit()
+        self.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+        self.assertEqual(self.check('--unpublished').returncode, 0)
+
     def test_hook_checks_new_branch_update_force_push_and_skips_deletion(self):
         self.terms()
         (self.repo / 'file.txt').write_text('safe\n')

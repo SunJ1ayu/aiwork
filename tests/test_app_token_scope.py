@@ -7,6 +7,7 @@ import _no_egress  # noqa: F401,E402
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
 
 
-class AppTokenScopeTest(unittest.TestCase):
+class AppTokenHarness(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -44,14 +45,15 @@ print('201')
         self.env = dict(os.environ, AIWORK_APPS_DIR=str(config), FAKE_REQUEST=str(self.request),
                         PATH=str(fake) + os.pathsep + os.environ["PATH"])
 
-    def invoke(self, args, repos, permissions=None, helper=None, role="review"):
+    def invoke(self, args, repos, permissions=None, helper=None, role="review", cwd=None):
         grant = {"token": "fake-test-token", "expires_at": "2099-01-01T00:00:00Z",
                  "permissions": permissions or {"contents": "read", "pull_requests": "write", "metadata": "read"},
                  "repositories": [{"name": r.split('/')[1], "full_name": r} for r in repos]}
         env = dict(self.env, FAKE_GRANT=json.dumps(grant))
         return subprocess.run([str(helper or ROOT / "bin/gh-app-token"), role, *args], env=env,
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, text=True, timeout=10, cwd=cwd)
 
+class AppTokenScopeTest(AppTokenHarness):
     def test_real_shell_installation_audit_fd3_revocation_and_failure_status(self):
         # Replace HTTP at Python startup, retaining the real shell, argv and fd3 path.
         mocks = self.root / 'http-fixture'
@@ -230,6 +232,110 @@ print(os.environ['FAKE_GRANT'])"""))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["repositories"], ["SunJ1ayu/aiwork"])
         self.assertNotIn("fake-test-token", result.stdout)
+
+
+class AppTokenPushGateTest(AppTokenHarness):
+    """A write-capable credential is only minted after the pending push is clean."""
+
+    FAKE_NAME = 'ZZ-Fake-Private-Name-2026'
+
+    def write_role(self, permissions=None):
+        from _test_settings import write_programs
+        settings = self.root / 'settings'
+        settings.mkdir(exist_ok=True)
+        write_programs(settings)
+        self.env['AIWORK_CONFIG_DIR'] = str(settings)
+        self.env['AIWORK_BUILDER_FAMILY'] = 'xiaomi'
+        apps = self.root / 'apps'
+        (apps / 'build-mimo.env').write_text(
+            f"APP_ID=1\nINSTALLATION_ID=2\nKEY={apps / 'fake.pem'}\nREPOS='aiwork'\n"
+            f"PERMISSIONS='{json.dumps(permissions or {'contents': 'write'})}'\n")
+        return settings
+
+    def gate_repo(self, settings, terms, files):
+        (settings / 'private-terms').unlink(missing_ok=True)
+        if terms is not None:
+            (settings / 'private-terms').write_text(terms)
+        repo = self.root / 'repo'
+        shutil.rmtree(repo, ignore_errors=True)
+        repo.mkdir()
+
+        def git(*args):
+            subprocess.run(['git', *args], cwd=repo, check=True)
+
+        git('init', '-q')
+        git('config', 'user.name', 'fixture')
+        git('config', 'user.email', 'fixture@example.invalid')
+        for name, text in files.items():
+            (repo / name).write_text(text)
+            git('add', '-A')
+            git('commit', '-qm', 'fixture')
+        return repo
+
+    def mint(self, repo, permissions=None):
+        return self.invoke(['--repo', 'SunJ1ayu/aiwork'], ['SunJ1ayu/aiwork'],
+                           permissions={'contents': 'write', 'metadata': 'read'}
+                           if permissions is None else permissions,
+                           role='build', cwd=repo)
+
+    def test_registered_private_name_in_pending_changes_refuses_the_write_token(self):
+        settings = self.write_role()
+        repo = self.gate_repo(settings, self.FAKE_NAME + '\n',
+                              {'file.txt': 'clean\n' + self.FAKE_NAME + '\n'})
+        result = self.mint(repo)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('file.txt:2 私人词第 1 条', result.stderr)
+        self.assertNotIn(self.FAKE_NAME.casefold(), (result.stdout + result.stderr).casefold())
+        self.assertFalse(self.request.exists(), 'a refused gate must not mint a credential')
+
+    def test_unregistered_key_shape_in_pending_changes_refuses_the_write_token(self):
+        settings = self.write_role()
+        secret = 'sk' + '-' + 'a' * 20
+        repo = self.gate_repo(settings, '', {'file.txt': 'safe\n' + secret + '\n'})
+        result = self.mint(repo)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
+        self.assertIn('file.txt:2 形状 sk-', result.stderr)
+        self.assertNotIn(secret, result.stdout + result.stderr)
+
+    def test_missing_or_unreadable_local_settings_refuse_the_write_token(self):
+        settings = self.write_role()
+        for terms in (None, 'directory'):
+            with self.subTest(terms=terms):
+                repo = self.gate_repo(settings, terms if terms != 'directory' else None,
+                                      {'file.txt': 'safe\n'})
+                if terms == 'directory':
+                    (settings / 'private-terms').mkdir()
+                result = self.mint(repo)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+                self.assertIn(str(settings / 'private-terms'), result.stderr)
+                self.assertFalse(self.request.exists())
+
+    def test_clean_pending_changes_mint_the_write_token_as_usual(self):
+        settings = self.write_role()
+        repo = self.gate_repo(settings, self.FAKE_NAME + '\n', {'file.txt': 'safe\n'})
+        result = self.mint(repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'fake-test-token')
+        # Published history is never re-scanned: the same name on the remote side passes.
+        subprocess.run(['git', 'update-ref', 'refs/remotes/origin/main', 'HEAD'], cwd=repo, check=True)
+        (repo / 'later.txt').write_text('clean\n')
+        subprocess.run(['git', 'add', '-A'], cwd=repo, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'fixture'], cwd=repo, check=True)
+        result = self.mint(repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_read_only_grants_are_not_gated_by_the_push_check(self):
+        settings = self.write_role({'contents': 'read'})
+        repo = self.gate_repo(settings, self.FAKE_NAME + '\n',
+                              {'file.txt': self.FAKE_NAME + '\n'})
+        result = self.invoke(['--repo', 'SunJ1ayu/aiwork'], ['SunJ1ayu/aiwork'],
+                             permissions={'contents': 'read', 'metadata': 'read'},
+                             role='build', cwd=repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'fake-test-token')
 
 
 if __name__ == "__main__":
