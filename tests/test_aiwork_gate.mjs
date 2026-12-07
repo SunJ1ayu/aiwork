@@ -1301,3 +1301,65 @@ print(body+'\\n\x60\x60\x60json\\n'+json.dumps(dict(verdict=verdict,head_sha='${
   assert.equal(result.conclusion, 'success', result.summary);
   assert.equal(result.direct_merge.ok, false, result.summary);
 });
+
+test('修改唯一机器人定义时发布改级守卫同步识别新账号', async () => {
+  const source = read('../gate/decide.mjs');
+  const original = 'r.login === policy.reviewer_bot && r.type === "Bot"';
+  assert.ok(source.includes(original));
+  const mutated = source.replace(original,
+    '(r.login === policy.reviewer_bot || r.login === "replacement-review[bot]") && r.type === "Bot"')
+    .replace(/from "(\.\/[^"\n]+)"/g, (_, path) => `from ${JSON.stringify(new URL('../gate/' + path.slice(2), import.meta.url).href)}`);
+  const {decide: changedDecide} = await import('data:text/javascript;base64,' + Buffer.from(mutated).toString('base64'));
+  const reviews = twoFamilies();
+  reviews[0].login = 'replacement-review[bot]';
+  reviews[0].body += '\n## 未指明本单起因、已按 P2 发布\n';
+  const result = changedDecide(facts({reviews}), downgradePolicy);
+  assert.equal(result.conclusion, 'success', result.summary);
+  assert.equal(result.direct_merge.ok, false, result.summary);
+});
+
+test('真实空格路径起因保留P1，内联围栏名不丢发布正文', async () => {
+  const {execFileSync} = await import('node:child_process');
+  const script = `import sys,json,subprocess,tempfile
+from pathlib import Path
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+with tempfile.TemporaryDirectory() as directory:
+ root=Path(directory)
+ def git(*args): return subprocess.check_output(['git','-C',directory,*args],text=True)
+ git('init','-q');git('config','user.name','Test');git('config','user.email','test@example.invalid')
+ for name in ['my file.py','quote" file.py','tab\\t file.py']:
+  (root/name).write_text('context\\nold\\n')
+ git('add','.');git('commit','-qm','base')
+ for name in ['my file.py','quote" file.py','tab\\t file.py']:
+  (root/name).write_text('context\\nnew\\n')
+ git('add','.')
+ diff=git('diff','--cached','--binary','--find-renames')
+ for name in ['my file.py','quote" file.py','tab\\t file.py']:
+  f=dict(severity='P1',location=dict(path=name,line_start=2,line_end=2),trigger='t',rule='r',cause=dict(kind='new_lines',path=name,line_start=2,line_end=2))
+  # Tabs are forbidden by neither the location contract nor Git quoting.
+  r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+  assert filter_report(r,'BLOCK',diff)[1]=='BLOCK', name
+f.pop('cause')
+prose='内联提及 \x60\x60\x60aiwork-findings 后还有完整分析和证据'
+r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+body,verdict=filter_report(r,'BLOCK','')
+assert prose in body,body
+assert verdict=='PASS'
+`;
+  execFileSync('python3', ['-c', script], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('正文内联围栏名后的分析在改级发布时完整保留', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('python3', ['-c', `import sys,json
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+f=dict(severity='P1',location=dict(path='a',line_start=1,line_end=1),trigger='t',rule='r')
+prose='提及 \x60\x60\x60aiwork-findings 之后的分析必须保留'
+r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+body,verdict=filter_report(r,'BLOCK','')
+assert prose in body,body
+assert verdict=='PASS'
+`], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});

@@ -65,6 +65,11 @@ def _path(value):
             and all(part not in ('', '.', '..') for part in value.split('/')))
 
 
+def findings_block(report: str):
+    """Locate the terminal block used by parsing and publication rewriting."""
+    return re.search(r'^```' + FENCE + r'\r?\n(.*?)\r?\n```[ \t]*\s*\Z', report, re.M | re.S)
+
+
 def parse_findings(report: str) -> dict:
     parsed = dict(schema_version=VERSION, status='missing', findings=None, errors=[])
 
@@ -81,7 +86,7 @@ def parse_findings(report: str) -> dict:
     if len(starts) != 1:
         error('report', 'fence')
         return parsed
-    match = re.search(r'^```' + FENCE + r'\r?\n(.*?)\r?\n```[ \t]*\s*\Z', report, re.M | re.S)
+    match = findings_block(report)
     if match is None:
         error('report', 'fence')
         return parsed

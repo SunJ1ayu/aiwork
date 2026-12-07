@@ -4,7 +4,7 @@ import os
 import copy
 import json
 import re
-from _review_findings import parse_findings
+from _review_findings import parse_findings, findings_block
 from _review_result import VERDICT_LINE_RE
 
 
@@ -53,9 +53,9 @@ def changed_locations(diff):
             current = (old, new)
             files.setdefault(current, dict(old=set(), new=set()))
         elif not in_hunk and line.startswith('--- '):
-            old = git_path(line[4:]).removeprefix('a/')
+            old = git_path(line[4:].split('\t', 1)[0]).removeprefix('a/')
         elif not in_hunk and line.startswith('+++ '):
-            new = git_path(line[4:]).removeprefix('b/')
+            new = git_path(line[4:].split('\t', 1)[0]).removeprefix('b/')
             current = (old, new)
             files.setdefault(current, dict(old=set(), new=set()))
         elif line.startswith('@@ '):
@@ -121,7 +121,7 @@ def filter_report(report, verdict, diff):
         return report, verdict
     if verdict == 'BLOCK' and original_p1 and not any(f['severity'] == 'P1' for f in findings):
         verdict = 'PASS'
-    prose = report[:report.index('```aiwork-findings')]
+    prose = report[:findings_block(report).start()]
     prose = '\n'.join(line for line in prose.splitlines() if not VERDICT_LINE_RE.fullmatch(line))
     details = '\n'.join('- ' + json.dumps(item, ensure_ascii=False) for item in downgraded)
     return (prose + '\n\n## 未指明本单起因、已按 P2 发布\n' + details

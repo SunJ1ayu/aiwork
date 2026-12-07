@@ -518,9 +518,7 @@ export function decide(facts, policy) {
   const directReasons = [];
   // Publication filtering preserves PASS coverage; only automatic merging
   // waits for the summary's independent classification.
-  if (facts.reviews.some((r) => reviewHeads.has(r.commit_id)
-      && r.login?.toLowerCase() === policy.reviewer_bot?.toLowerCase()
-      && String(r.body ?? "").includes("## 未指明本单起因、已按 P2 发布"))) {
+  if (onHead.some((r) => String(r.body ?? "").includes("## 未指明本单起因、已按 P2 发布"))) {
     directReasons.push("发布前有 P1 按 P2 发布，等待汇总核实");
   }
   if (policy.review_dispatch) {
