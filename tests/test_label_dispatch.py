@@ -38,6 +38,7 @@ class TaskSafety(unittest.TestCase):
         backend.pages = lambda *a: []
         backend.content = lambda *a: {'owner': 'owner', 'modification_rounds': {'summary_account': 'builder'}}
         backend.api = lambda *a: {'number': 1, 'body': '', 'user': {'login': 'owner'}}
+        backend.editors = lambda *a: {0: []}
         with patch.object(d, 'command') as command:
             with self.assertRaisesRegex(ValueError, 'task_'):
                 backend.post(self_candidate())
@@ -66,7 +67,7 @@ class TaskSafety(unittest.TestCase):
         from _task_admission import declaration
         policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
         def ticket(i, kind='pull-request', login='summary', tail=''):
-            return {'id': i, 'user': {'login': login}, 'body':
+            return {'id': i, 'user': {'login': login}, 'editors': [login.lower()], 'body':
                 '## 任务单\n类型 `' + kind + '`（[任务类型定义](https://example.invalid) `version` 1）。' + tail}
         self.assertEqual(declaration([[ticket(1), ticket(2, login='outsider')]], policy), ('pull-request', 1))
         for carriers in ([[]], [[ticket(1), dict(ticket(2), body='## 修改单\n无类型')]],
@@ -77,14 +78,14 @@ class TaskSafety(unittest.TestCase):
 
     def test_owner_only_policy_accepts_declaration(self):
         from _task_admission import declaration
-        ticket = {'id': 1, 'user': {'login': 'owner'}, 'body':
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'editors': ['owner'], 'body':
                   '## 任务单\n类型 `pull-request` `version` 1'}
         self.assertEqual(declaration([[ticket]], {'owner': 'owner'}), ('pull-request', 1))
 
     def test_wrapped_declaration_stays_within_one_paragraph(self):
         from _task_admission import declaration
         policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
-        ticket = {'id': 1, 'user': {'login': 'owner'}, 'body':
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'editors': ['owner'], 'body':
                   '## 任务单\n类型 `pull-request`\n（任务类型定义 `version` 1）'}
         self.assertEqual(declaration([[ticket]], policy), ('pull-request', 1))
         for separator in ('\n\n', '\n## 另一节\n'):
@@ -126,9 +127,9 @@ class TaskSafety(unittest.TestCase):
         from _task_admission import declaration
         policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
         old = {'id': 99999, 'created_at': '2026-12-02T12:00:00Z',
-               'user': {'login': 'owner'}, 'body': '## 任务单\n类型 `pull-request` `version` 1'}
+               'user': {'login': 'owner'}, 'editors': [], 'body': '## 任务单\n类型 `pull-request` `version` 1'}
         review = {'id': 10, 'submitted_at': '2026-12-02T13:00:00Z',
-                  'user': {'login': 'summary'}, 'body':
+                  'user': {'login': 'summary'}, 'editors': [], 'body':
                   '类型 `pull-request` `version` 1 是之前的记录。\n'
                   '```aiwork-summary\n{}\n```\n'
                   '~~~text\n## 任务单\n类型 `pull-request` `version` 1\n~~~\n'
@@ -177,6 +178,7 @@ class TaskSafety(unittest.TestCase):
             if path == 'pulls/2/reviews': return [review]
             return []
         backend.pages = pages
+        backend.editors = lambda p, n, pull: {0: [], 10: []}
         with patch.object(d, 'command') as command:
             with self.assertRaisesRegex(ValueError, 'task_declaration_conflict'):
                 backend.post(self_candidate())
@@ -205,6 +207,7 @@ class TaskSafety(unittest.TestCase):
         backend.api = lambda p, path: pr if path == 'issues/2' else issue
         backend.pages = lambda p, path: ([{'event': 'cross-referenced', 'source': {'issue': source}}]
                                          if path.endswith('/timeline') else [])
+        backend.editors = lambda p, n, pull: {0: []}
         with self.assertRaisesRegex(ValueError, 'task_declaration_invalid'):
             backend.admission(self_candidate())
         pr['state'] = 'closed'
@@ -314,6 +317,7 @@ class TaskSafety(unittest.TestCase):
                   '## 任务单\n类型 `model-evaluation`（任务类型定义 `version` 1）'}
         backend.api = lambda *a: {'id': 11, 'number': 1, 'user': {'login': 'owner'}, 'body': ''}
         backend.pages = lambda p, path: [ticket] if path.endswith('/comments') else []
+        backend.editors = lambda *a: {0: [], 1: []}
         c = self_candidate()
         c['event']['label']['name'] = 'aiwork:task:openai'
         return backend, c
@@ -407,6 +411,202 @@ class TaskSafety(unittest.TestCase):
         self.assertEqual([c[2] for c in calls if c[0] == 'POST'], [{'permissions': {'metadata': 'read'}}] * 2)
         self.assertEqual(calls[-1][:2], ('DELETE', '/installation/token'))
         self.assertNotIn('fixture', json.dumps(report))
+
+class EditProvenance(unittest.TestCase):
+    """正文/评论/评审的编辑记录判据：被别的账号改过或认不出谁改的不算指令。"""
+    KINDS = ('issue', 'comment', 'pr', 'pr_comment', 'review')
+
+    def node(self, created='2026-12-02T12:00:00Z', last_edited=None, records=(), total=None):
+        return {'createdAt': created, 'lastEditedAt': last_edited,
+                'userContentEdits': {'totalCount': len(records) if total is None else total,
+                                     'pageInfo': {'hasNextPage': False},
+                                     'nodes': [dict(r) for r in records]}}
+
+    def record(self, login, edited_at, deleted_at=None):
+        return {'editedAt': edited_at, 'deletedAt': deleted_at,
+                'editor': {'login': login} if login else None}
+
+    def carrier(self, kind):
+        """每条可信载体各带一条内容，任务单只落在 kind 上。"""
+        backend = d.Backend({})
+        backend.content = lambda *a: {'owner': 'owner',
+                                      'modification_rounds': {'summary_account': 'summary'}}
+        entries = {
+            'issue': {'number': 1, 'user': {'login': 'owner'}, 'body': ''},
+            'comment': {'id': 3, 'user': {'login': 'summary'}, 'body': ''},
+            'pr': {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'},
+                   'user': {'login': 'owner'}, 'body': ''},
+            'pr_comment': {'id': 4, 'user': {'login': 'summary'}, 'body': ''},
+            'review': {'id': 5, 'state': 'COMMENTED', 'submitted_at': '2026-12-02T12:00:00Z',
+                       'user': {'login': 'owner'}, 'body': ''},
+        }
+        entries[kind]['body'] = '## 任务单\n类型 `pull-request` `version` 1'
+        issue, comment, pr, pr_comment, review = (entries[k] for k in self.KINDS)
+        def api(project, path):
+            return pr if path == 'issues/2' else issue
+        def pages(project, path):
+            if path.endswith('/timeline'):
+                return [{'event': 'cross-referenced', 'source': {'issue': dict(pr,
+                    url='https://api.github.com/repos/example/project/issues/2')}}]
+            return {'issues/1/comments': [comment], 'issues/2/comments': [pr_comment],
+                    'pulls/2/reviews': [review]}.get(path, [])
+        backend.api = api
+        backend.pages = pages
+        return backend, entries
+
+    def attribute(self, backend, edits):
+        """按载体条目 id 挂编辑记录判定结果；正文用 0。"""
+        def editors(project, number, pull):
+            return ({0: edits['issue'], 3: edits['comment']} if not pull
+                    else {0: edits['pr'], 4: edits['pr_comment'], 5: edits['review']})
+        backend.editors = editors
+
+    def test_edit_records_judge_attribution(self):
+        from _task_admission import editors as body_editors
+        created = '2026-12-02T12:00:00Z'
+        # 没被改过
+        self.assertEqual(body_editors(self.node()), [])
+        # 自己改自己：编辑记录收到创建那条，认得是谁改的
+        self.assertEqual(body_editors(self.node(
+            last_edited='2026-12-02T13:00:00Z',
+            records=[self.record('owner', '2026-12-02T13:00:00Z'),
+                     self.record('owner', created)])), ['owner', 'owner'])
+        # 别的账号改过照样列出来，由 declaration 拒
+        self.assertEqual(body_editors(self.node(
+            last_edited='2026-12-02T13:00:00Z',
+            records=[self.record('intruder', '2026-12-02T13:00:00Z'),
+                     self.record('owner', created)])), ['intruder', 'owner'])
+        # 认不出是谁改的：历史只到创建之后、记录被删、编辑者空、翻页没接上、时间矛盾
+        unknown = (
+            self.node(last_edited='2026-12-02T13:00:00Z',
+                      records=[self.record('owner', '2026-12-02T13:00:00Z')]),
+            self.node(last_edited='2026-12-02T13:00:00Z',
+                      records=[self.record('owner', '2026-12-02T13:00:00Z'),
+                               self.record('owner', created, deleted_at='2026-12-03T00:00:00Z')]),
+            self.node(last_edited='2026-12-02T13:00:00Z',
+                      records=[self.record(None, '2026-12-02T13:00:00Z'),
+                               self.record('owner', created)]),
+            self.node(last_edited='2026-12-02T13:00:00Z',
+                      records=[self.record('owner', '2026-12-02T13:00:00Z'),
+                               self.record('owner', created)], total=3),
+            self.node(last_edited='2026-12-02T13:00:00Z'),
+            self.node(records=[self.record('owner', created)]),
+        )
+        for node in unknown:
+            with self.subTest(node=node):
+                self.assertIsNone(body_editors(node))
+        paged = self.node(last_edited='2026-12-02T13:00:00Z',
+                          records=[self.record('owner', created)])
+        paged['userContentEdits']['pageInfo']['hasNextPage'] = True
+        self.assertIsNone(body_editors(paged))
+
+    def test_foreign_edit_rejects_every_carrier(self):
+        for kind in self.KINDS:
+            backend, entries = self.carrier(kind)
+            edits = dict.fromkeys(self.KINDS, [])
+            edits[kind] = ['intruder']
+            self.attribute(backend, edits)
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
+                backend.admission(self_candidate())
+
+    def test_unreadable_edit_records_reject_every_carrier(self):
+        for kind in self.KINDS:
+            for unknown in (None, ''):
+                backend, entries = self.carrier(kind)
+                edits = dict.fromkeys(self.KINDS, [])
+                edits[kind] = unknown
+                self.attribute(backend, edits)
+                with self.subTest(kind=kind, unknown=unknown), \
+                        self.assertRaisesRegex(ValueError, 'task_edits_unreadable'):
+                    backend.admission(self_candidate())
+        # 映射缺条目、取编辑记录失败，同样判断不了
+        for missing in ({}, None):
+            backend, entries = self.carrier('issue')
+            backend.editors = ((lambda *a: {})
+                               if missing == {} else
+                               lambda *a: (_ for _ in ()).throw(ValueError('private-canary')))
+            with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, 'task_edits_unreadable'):
+                backend.admission(self_candidate())
+
+    def test_rejected_edit_provenance_delivers_nothing(self):
+        backend, entries = self.carrier('issue')
+        edits = dict.fromkeys(self.KINDS, [])
+        edits['issue'] = ['intruder']
+        self.attribute(backend, edits)
+        with patch.object(d, 'command') as command:
+            with self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
+                backend.post(self_candidate())
+            command.assert_not_called()
+
+    def test_self_edits_and_never_edited_still_dispatch(self):
+        for kind in self.KINDS:
+            for touched in (False, True):
+                backend, entries = self.carrier(kind)
+                edits = dict.fromkeys(self.KINDS, [])
+                if touched:
+                    edits[kind] = [entries[kind]['user']['login'].lower()]
+                self.attribute(backend, edits)
+                with self.subTest(kind=kind, touched=touched):
+                    self.assertEqual(backend.admission(self_candidate())[0]['number'], 1)
+
+    def test_tampered_trusted_note_rejects(self):
+        # 可信账号发的非任务单内容被别的账号改过同样整单拒绝：改出来的声明不能算数。
+        backend, entries = self.carrier('issue')
+        entries['comment']['body'] = '## 决定\n先做甲'
+        edits = dict.fromkeys(self.KINDS, [])
+        edits['comment'] = ['intruder']
+        self.attribute(backend, edits)
+        with self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
+            backend.admission(self_candidate())
+
+    def test_untrusted_content_is_never_instruction(self):
+        from _task_admission import declaration
+        policy = {'owner': 'owner', 'modification_rounds': {'summary_account': 'summary'}}
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'editors': ['owner'],
+                  'body': '## 任务单\n类型 `pull-request` `version` 1'}
+        forged = {'id': 2, 'user': {'login': 'intruder'}, 'editors': ['someone-else'],
+                  'body': '## 任务单\n类型 `model-evaluation` `version` 1'}
+        self.assertEqual(declaration([[ticket, forged]], policy), ('pull-request', 1))
+        with self.assertRaisesRegex(ValueError, 'task_declaration_missing'):
+            declaration([[forged]], policy)
+
+    def test_edit_record_query_maps_database_ids(self):
+        # 键集取自真实 GraphQL 响应（正文、评论、评审同构），登录名和时间是占位。
+        created = '2026-12-02T12:00:00Z'
+        def node(database_id, records=(), last_edited=None, total=None):
+            return {'databaseId': database_id, 'createdAt': created, 'lastEditedAt': last_edited,
+                    'userContentEdits': {'totalCount': len(records) if total is None else total,
+                                         'pageInfo': {'hasNextPage': False},
+                                         'nodes': [dict(r) for r in records]}}
+        self_edit = [self.record('summary', '2026-12-02T13:00:00Z'), self.record('summary', created)]
+        forged = [self.record('intruder', '2026-12-02T13:00:00Z'), self.record('owner', created)]
+        issue_pages = [
+            {'repository': {'issue': dict(node(41),
+                comments={'pageInfo': {'hasNextPage': True, 'endCursor': 'next'},
+                          'nodes': [node(300, self_edit, '2026-12-02T13:00:00Z')]})}},
+            {'repository': {'issue': dict(node(41),
+                comments={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                          'nodes': [node(301, forged, '2026-12-02T13:00:00Z')]})}},
+        ]
+        calls = []
+        backend = d.Backend({})
+        def graphql(project, query, variables):
+            calls.append(variables)
+            return issue_pages.pop(0)
+        backend.graphql = graphql
+        self.assertEqual(backend.editors(PROJECT, 1, False),
+                         {0: [], 300: ['summary', 'summary'], 301: ['intruder', 'owner']})
+        self.assertEqual(calls, [{'owner': 'example', 'name': 'project', 'number': 1,
+                                  'comments': None, 'reviews': None},
+                                 {'owner': 'example', 'name': 'project', 'number': 1,
+                                  'comments': 'next', 'reviews': None}])
+        backend.graphql = lambda project, query, variables: {
+            'repository': {'pullRequest': dict(node(77, forged, '2026-12-02T13:00:00Z'),
+                comments={'pageInfo': {'hasNextPage': False, 'endCursor': None}, 'nodes': []},
+                reviews={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                         'nodes': [node(5, self_edit, '2026-12-02T13:00:00Z')]})}}
+        self.assertEqual(backend.editors(PROJECT, 2, True),
+                         {0: ['intruder', 'owner'], 5: ['summary', 'summary']})
 
 class Admission(unittest.TestCase):
     def plan(self, items, s=None, busy=(), stops=(), **kwargs):
