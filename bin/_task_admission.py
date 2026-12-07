@@ -62,10 +62,12 @@ def editors(node):
     node is a GitHub GraphQL content node (issue, comment, PR or review) carrying
     createdAt, lastEditedAt and userContentEdits{totalCount, pageInfo?, nodes}
     with every page already merged into nodes; each record carries editedAt,
-    deletedAt and editor{login}. Untouched content yields []. An edit record whose
-    editedAt equals the content createdAt reaches back to creation and proves the
-    list complete; records that stop short of creation, still paginate, lost an
-    editor or were deleted cannot be attributed and are unknown.
+    deletedAt and editor{login __typename}. Untouched content yields []. An edit
+    record whose editedAt equals the content createdAt reaches back to creation
+    and proves the list complete; records that stop short of creation, still
+    paginate, lost an editor or were deleted cannot be attributed and are
+    unknown. Logins come back in the REST spelling — App bots as `slug[bot]`,
+    like the entry author — so a bot and a user of the same name stay distinct.
     """
     edits = node.get('userContentEdits') or {}
     records = edits.get('nodes') or []
@@ -80,9 +82,14 @@ def editors(node):
         return None
     logins = []
     for record in records:
-        if record.get('deletedAt') or not (record.get('editor') or {}).get('login'):
+        editor = record.get('editor') or {}
+        kind = editor.get('__typename')
+        login = (editor.get('login') or '').lower()
+        if record.get('deletedAt') or not login or not kind:
             return None
-        logins.append(record['editor']['login'].lower())
+        if kind == 'Bot':
+            login = (login[:-5] if login.endswith('[bot]') else login) + '[bot]'
+        logins.append(login)
     return logins
 
 

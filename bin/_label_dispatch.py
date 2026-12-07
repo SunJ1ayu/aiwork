@@ -376,7 +376,7 @@ class Backend:
         return body['data']
 
     EDIT=('databaseId createdAt lastEditedAt userContentEdits(first:100){totalCount '
-          'pageInfo{hasNextPage endCursor} nodes{editedAt deletedAt editor{login}}}')
+          'pageInfo{hasNextPage endCursor} nodes{editedAt deletedAt editor{login __typename}}}')
 
     def editors(self, project, number, pull):
         """{carrier entry id: verified editor logins or None} for one issue or PR.
