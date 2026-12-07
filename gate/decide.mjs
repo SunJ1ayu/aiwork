@@ -182,7 +182,7 @@ export function mergeRequester(facts, policy) {
 
 // 围栏和引用的格式源在 summary skill；测试直接读取其中的引用示例对照。
 // 汇总记录和降级记录共用这套围栏识别，不各写一份。
-function fencedBlocks(body, title) {
+export function fencedBlocks(body, title) {
   const blocks = [];
   let fence = null, offset = 0;
   for (const raw of body.split("\n")) {
@@ -238,8 +238,8 @@ export function parseDowngradeRecord(r, head) {
 // 汇总记录的唯一读取：轮数显示只调用这里，白名单不再把任何汇总记录当作放行依据。
 // 返回每个 head 各类最早的一条可信记录（byHead）、全部可信记录、上限，以及读不清的原因。
 // 各 head 的历史记录只用于轮数显示；改写、格式错误或同类冲突只让读数不清，不提供合并结论。
-const reviewRecordOrder = (a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id;
-function readSummaryRecords(reviews, config) {
+export const reviewRecordOrder = (a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id - b.id;
+export function readSummaryRecords(reviews, config) {
   const limit = config.limit ?? DEFAULT_MODIFICATION_ROUND_LIMIT;
   const byHead = new Map();
   const conflicted = new Set();
@@ -278,7 +278,7 @@ function readSummaryRecords(reviews, config) {
       continue;
     }
     if (conflicted.has(group)) continue;
-    const record = { key, value: v, at: r.submitted_at, id: r.id };
+    const record = { key, value: v, at: r.submitted_at, id: r.id, task };
     if (!previous || reviewRecordOrder(record, previous) < 0) byHead.set(group, record);
   }
   return { limit, byHead, records: [...byHead.values()], unclear };

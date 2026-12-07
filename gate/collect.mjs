@@ -135,16 +135,8 @@ export async function collectPushes(api, repo, headRef, headSha, includeActiviti
   };
 }
 
-export async function collect(api, repo, prNumber, policy, bindingApi = api) {
-  const pr = await api.get(`/repos/${repo}/pulls/${prNumber}`);
-  const headSha = pr.head.sha;
-
-  const fileEntries = await paginate(api, `/repos/${repo}/pulls/${prNumber}/files?per_page=100`);
-  if (fileEntries.length !== pr.changed_files) {
-    throw new Error(`改动文件取到 ${fileEntries.length} 个,PR 说有 ${pr.changed_files} 个`);
-  }
-  const files = [...new Set(fileEntries.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
-
+// 评审正文和改写事实由关卡、复审入口共用；读取失败不把未知当成未改写。
+export async function collectReviews(api, repo, prNumber) {
   const reviews = (await paginate(api, `/repos/${repo}/pulls/${prNumber}/reviews?per_page=100`)).map((r) => ({
     id: r.id,
     login: r.user?.login ?? null,
@@ -155,14 +147,31 @@ export async function collect(api, repo, prNumber, policy, bindingApi = api) {
     submitted_at: r.submitted_at ?? "",
   }));
 
+  const edits = await collectReviewEdits(api, repo, prNumber);
+  for (const r of reviews) {
+    if (!edits.seen.has(r.id)) throw new Error(`评审 #${r.id}(${r.login})在改写记录里找不到`);
+    r.edited_at = edits.editedAt.get(r.id) ?? null;
+  }
+
+  return reviews;
+}
+
+export async function collect(api, repo, prNumber, policy, bindingApi = api) {
+  const pr = await api.get(`/repos/${repo}/pulls/${prNumber}`);
+  const headSha = pr.head.sha;
+
+  const fileEntries = await paginate(api, `/repos/${repo}/pulls/${prNumber}/files?per_page=100`);
+  if (fileEntries.length !== pr.changed_files) {
+    throw new Error(`改动文件取到 ${fileEntries.length} 个,PR 说有 ${pr.changed_files} 个`);
+  }
+  const files = [...new Set(fileEntries.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
+
+  const reviews = await collectReviews(api, repo, prNumber);
   const ci = await collectCi(api, repo, headSha, policy, pr.number);
   const { base_changed_at, dismissedAt, mergeLabelBy } = await collectPrEvents(api, repo, pr.number, policy.merge_label);
-  const edits = await collectReviewEdits(api, repo, pr.number);
   for (const r of reviews) {
     r.dismissed_at = r.state === "DISMISSED" ? dismissedAt.get(r.id) ?? null : null;
     if (r.state === "DISMISSED" && !r.dismissed_at) throw new Error(`评审 #${r.id}(${r.login})被撤销,但 PR 事件里找不到撤销时间`);
-    if (!edits.seen.has(r.id)) throw new Error(`评审 #${r.id}(${r.login})在改写记录里找不到`);
-    r.edited_at = edits.editedAt.get(r.id) ?? null;
   }
 
   const sameRepo = pr.head.repo?.full_name === repo;

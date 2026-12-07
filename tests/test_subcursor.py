@@ -43,7 +43,10 @@ assert cwd == pathlib.Path(arg('--workspace'))
 assert cwd != repo and cwd.parent == repo.parent == home.parent
 assert {p.name for p in cwd.iterdir()} == {'review.diff'}
 diff=(cwd/'review.diff').read_text()
-assert '-original' in diff and '+changed' in diff and '+untracked' in diff
+if os.environ.get('FAKE_CASE') == 'scoped_diff':
+    assert diff == 'ONLY INCREMENTAL DIFF\n'
+else:
+    assert '-original' in diff and '+changed' in diff and '+untracked' in diff
 assert pathlib.Path(os.environ['CURSOR_CONFIG_DIR']) == home/'.cursor'
 assert pathlib.Path(os.environ['XDG_CONFIG_HOME']) == home/'.config'
 assert arg('--mode') == 'ask'
@@ -180,6 +183,11 @@ class CursorTest(unittest.TestCase):
         self.assertEqual(facts['verdict'],'BLOCK')
         self.assertEqual(facts['evidence_completeness'],'complete')
         self.assertEqual(facts['view']['delivery_state'],'complete')
+
+    def test_incremental_diff_replaces_full_workspace_diff(self):
+        (self.repo / 'aiwork-review.diff').write_text('ONLY INCREMENTAL DIFF\n')
+        result = self.run_leg(case='scoped_diff', extra={'AIWORK_REVIEW_DIFF_FILE': 'aiwork-review.diff'})
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_caller_cursor_env_does_not_reach_cli(self):
         result = self.run_leg(extra={'CURSOR_API_ENDPOINT':'https://invalid.example',

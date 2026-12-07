@@ -864,7 +864,7 @@ def run_leg(command, *, env, directory, repo, task, bin_dir):
         os.chown(git_config, 0, gid)
         git_config.chmod(0o640)
         # These are public invocation parameters, not arbitrary publisher env.
-        parameters = {'PANEL_DIFF_BASE', 'AIWORK_REVIEW_PR', 'CURSOR_MODEL'}
+        parameters = {'PANEL_DIFF_BASE', 'AIWORK_REVIEW_PR', 'CURSOR_MODEL', 'AIWORK_REVIEW_DIFF_FILE'}
         parameters.update(spec[0] for settings in RUNTIME_OPTIONS.values() for spec in settings.values())
         child_env.update({key: value for key, value in env.items() if key in parameters})
         artifacts = managed_artifacts(work)

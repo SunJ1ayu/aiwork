@@ -62,7 +62,9 @@
     "bin/_review_publication_filter.py",
     "bin/_secret_shapes.py",
     "bin/_review_publication_metadata.py",
-    "gate/publication-filter-schema.json"
+    "gate/publication-filter-schema.json",
+    "bin/_review_scope.py",
+    "bin/_review_scope.mjs"
   ],
   "high_min_families": 2,
   "modification_rounds": {
@@ -109,7 +111,9 @@
     "bin/_review_dispatch.py",
     "bin/_review_publication_filter.py",
     "bin/_review_publication_metadata.py",
-    "gate/publication-filter-schema.json"
+    "gate/publication-filter-schema.json",
+    "bin/_review_scope.py",
+    "bin/_review_scope.mjs"
   ],
   "review_dispatch": {
     "targets": {
