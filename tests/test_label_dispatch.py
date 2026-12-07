@@ -422,9 +422,9 @@ class EditProvenance(unittest.TestCase):
                                      'pageInfo': {'hasNextPage': False},
                                      'nodes': [dict(r) for r in records]}}
 
-    def record(self, login, edited_at, deleted_at=None):
+    def record(self, login, edited_at, deleted_at=None, kind='User'):
         return {'editedAt': edited_at, 'deletedAt': deleted_at,
-                'editor': {'login': login} if login else None}
+                'editor': {'login': login, '__typename': kind} if login else None}
 
     def carrier(self, kind):
         """每条可信载体各带一条内容，任务单只落在 kind 上。"""
@@ -476,6 +476,11 @@ class EditProvenance(unittest.TestCase):
             last_edited='2026-12-02T13:00:00Z',
             records=[self.record('intruder', '2026-12-02T13:00:00Z'),
                      self.record('owner', created)])), ['intruder', 'owner'])
+        # App 账号的登录名按 REST 形状记（slug 加 [bot]），与同名用户区分开
+        self.assertEqual(body_editors(self.node(
+            last_edited='2026-12-02T13:00:00Z',
+            records=[self.record('owner', '2026-12-02T13:00:00Z', kind='Bot'),
+                     self.record('owner', created, kind='Bot')])), ['owner[bot]', 'owner[bot]'])
         # 认不出是谁改的：历史只到创建之后、记录被删、编辑者空、翻页没接上、时间矛盾
         unknown = (
             self.node(last_edited='2026-12-02T13:00:00Z',
@@ -485,6 +490,10 @@ class EditProvenance(unittest.TestCase):
                                self.record('owner', created, deleted_at='2026-12-03T00:00:00Z')]),
             self.node(last_edited='2026-12-02T13:00:00Z',
                       records=[self.record(None, '2026-12-02T13:00:00Z'),
+                               self.record('owner', created)]),
+            self.node(last_edited='2026-12-02T13:00:00Z',
+                      records=[{'editedAt': '2026-12-02T13:00:00Z', 'deletedAt': None,
+                                'editor': {'login': 'owner'}},
                                self.record('owner', created)]),
             self.node(last_edited='2026-12-02T13:00:00Z',
                       records=[self.record('owner', '2026-12-02T13:00:00Z'),
@@ -558,6 +567,22 @@ class EditProvenance(unittest.TestCase):
         self.attribute(backend, edits)
         with self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
             backend.admission(self_candidate())
+
+    def test_bot_slug_is_not_the_user_account(self):
+        from _task_admission import declaration, editors as body_editors
+        policy = {'owner': 'owner'}
+        created = '2026-12-02T12:00:00Z'
+        bot_edit = self.node(last_edited='2026-12-02T13:00:00Z', records=[
+            self.record('owner', '2026-12-02T13:00:00Z', kind='Bot'),
+            self.record('owner', created, kind='Bot')])
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'editors': body_editors(bot_edit),
+                  'body': '## 任务单\n类型 `pull-request` `version` 1'}
+        # 同名的用户和 App 是两个账号：App 改用户发的单，拒绝
+        with self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
+            declaration([[ticket]], policy)
+        # App 自己改自己发的，照常认（策略里也按 REST 形状登记 App 账号）
+        self.assertEqual(declaration([[dict(ticket, user={'login': 'owner[bot]'})]],
+                                     {'owner': 'owner[bot]'}), ('pull-request', 1))
 
     def test_untrusted_content_is_never_instruction(self):
         from _task_admission import declaration
