@@ -1119,6 +1119,12 @@ class ReviewPrTests(unittest.TestCase):
         self.assertIn('"verdict":"PASS"', body)
         self.assertIn(json.dumps(self.review.publication_metadata([0]), separators=(',', ':'))[1:-1], body)
 
+    def test_complete_review_discards_inherited_incremental_diff_path(self):
+        with patch.dict(os.environ, AIWORK_REVIEW_DIFF_FILE='inherited-wrong.diff'):
+            rc, calls, _, stderr = self.run_main_with_leg_result('gpt-5.6')
+        self.assertEqual(rc, 0, stderr)
+        self.assertNotIn('AIWORK_REVIEW_DIFF_FILE', calls['leg_env'])
+
     def test_incremental_publication_retains_old_p1_using_full_pr_diff(self):
         import hashlib
         from _review_scope import Scope
@@ -1617,6 +1623,38 @@ class ReviewPrTests(unittest.TestCase):
         self.assertNotIn('不要把', task)
         self.assertNotIn('不含', task)
         self.assertNotIn('git diff ', task)
+
+    def test_incremental_diff_payload_is_identical_to_snapshot(self):
+        from _review_scope import Scope
+        repo, git = self.git_repo()
+        (repo / 'words.txt').write_text('看完整 diff（含删除）merge base → HEAD\n')
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        base = git('rev-parse', 'HEAD').stdout.strip()
+        (repo / 'words.txt').write_text('仍看完整 diff；merge base → HEAD 是原文\n')
+        git('commit', '-qam', 'change')
+        head = git('rev-parse', 'HEAD').stdout.strip()
+        files, diff, changes = self.session.collect_review_diff(repo, base, head)
+        scope = Scope(files, diff, changes, previous=dict(id=42, value=dict(head_sha=base)),
+                      p1=[dict(id='P1-1', location='words.txt:1', problem='check literal text')])
+        pr = dict(head=dict(sha=head, ref='topic'), base=dict(sha=base, ref='main'))
+        task = self.review.compose_task(repo, number=17, pr=pr, merge_base=base,
+            files=files, diff=diff, changes=changes, review_rules='rules', risks='none',
+            rules_sha=base, repository='fixture/project', scope=scope)
+        payload = task.split('```diff\n', 1)[1].split('\n```', 1)[0]
+        self.assertEqual(payload.encode(), diff.encode())
+        self.assertEqual(payload.encode(), (repo / self.review.REVIEW_DIFF_PATH).read_bytes())
+        self.assertIn('## 新改部分 diff', task)
+        self.assertNotIn('## 完整 diff', task)
+        # The same mode-specific title must also be correct when the payload is
+        # supplied only through the snapshot file, never through text rewriting.
+        with patch.object(self.review, 'READER_INLINE_DIFF_BYTES', 1):
+            task = self.review.task_text(17, pr, base, files, diff, 'rules', 'none',
+                rules_sha=base, repository='fixture/project', changes=changes,
+                diff_file=self.review.REVIEW_DIFF_PATH, scope=scope)
+        self.assertIn('## 新改部分 diff', task)
+        self.assertNotIn('## diff\n', task)
+        self.assertNotIn('完整 diff', task)
 
     def test_small_deletion_is_inlined_for_chat_and_reader(self):
         marker = 'ONLY_IN_DELETED_FILE'

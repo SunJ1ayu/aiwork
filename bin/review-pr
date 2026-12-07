@@ -350,28 +350,29 @@ def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: st
                          + json.dumps(scope.p1, ensure_ascii=False, indent=2) + '\n\n')
     elif scope is not None:
         scope_section = '本轮全审原因：' + scope.reason + '\n\n'
+    diff_name = '新改部分 diff' if incremental else '完整 diff'
+    diff_heading = ('## 新改部分 diff（上一轮 head → HEAD，已排除 main 的改动）'
+                    if incremental else '## 完整 diff（merge base → HEAD）')
     if omit_inline:
         if not diff_file:
             raise ReviewError("over-limit reader task has no snapshot diff file")
         file_list = "## 改动文件\n" + "".join(_change_line(change) for change in changes or [])
         diff_section = (
-            "## diff\n"
-            f"完整 diff 为 {inline_bytes} 字节，超过 {READER_INLINE_DIFF_BYTES} 字节，不写进任务书。\n"
-            f"完整 diff 在本次评审快照的 {json.dumps(diff_file, ensure_ascii=False)}，含删除内容。"
+            ("## 新改部分 diff\n" if incremental else "## diff\n")
+            + f"{diff_name} 为 {inline_bytes} 字节，超过 {READER_INLINE_DIFF_BYTES} 字节，不写进任务书。\n"
+            f"{diff_name} 在本次评审快照的 {json.dumps(diff_file, ensure_ascii=False)}，含删除内容。"
             "请读取这个文件，包括被删文件原来做什么。\n\n"
         )
     elif diff.strip():
         file_list = "## 改动文件\n" + ("".join(_change_line(change) for change in changes)
             if changes is not None else "".join(f"- {json.dumps(name, ensure_ascii=False)}\n" for name in files))
-        diff_section = "## 完整 diff（merge base → HEAD）\n```diff\n" + diff + "\n```\n\n"
+        diff_section = diff_heading + "\n```diff\n" + diff + "\n```\n\n"
     else:
         file_list = "## 改动文件\n" + ("".join(_change_line(change) for change in changes)
             if changes is not None else "".join(f"- {json.dumps(name, ensure_ascii=False)}\n" for name in files))
         diff_section = ""
-    if incremental:
-        diff_section = diff_section.replace('完整 diff', '新改部分 diff').replace('merge base → HEAD', '上一轮 head → HEAD（已排除 main 的改动）')
-        if not diff_section:
-            diff_section = '## 新改部分 diff\n没有新改部分；仍须核对上一轮 P1。\n\n'
+    if incremental and not diff_section:
+        diff_section = '## 新改部分 diff\n没有新改部分；仍须核对上一轮 P1。\n\n'
     return (
         f"# {repository} PR #{number} · {title}\n\n"
         f"HEAD: {head} ({pr['head']['ref']})\n"
@@ -1050,7 +1051,7 @@ def main() -> int:
                 selected_leg = args.leg
                 notices = []
                 env = dict(os.environ)
-                for key in ("GH_TOKEN", "GITHUB_TOKEN", "AIWORK_REVIEW_GIT_TOKEN", "GIT_ASKPASS"):
+                for key in ("GH_TOKEN", "GITHUB_TOKEN", "AIWORK_REVIEW_GIT_TOKEN", "GIT_ASKPASS", "AIWORK_REVIEW_DIFF_FILE"):
                     env.pop(key, None)
                 env.update(AIWORK_REVIEW_RESULT_BIN=str(BIN / "_review_result.py"),
                            PANEL_DIFF_BASE=merge_base, AIWORK_REVIEW_PR="1")
