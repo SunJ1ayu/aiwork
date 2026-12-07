@@ -120,7 +120,7 @@ Linux 单元测试只覆盖本程序与协议适配器的模拟路径。宿主 l
 
 新增设置的字段、读取位置及失败行为见 [Backend.admission](../bin/_label_dispatch.py)，安装核对报告由 [gh-app-token --installation-audit](../bin/gh-app-token) 生成。复用现有 App 密钥；来源侧只配置本机操作员批准的固定只读调用／远端适配器，不把写代码机密钥复制给来源。没有可用适配器、接口失败或结果不完整均保留拒绝，不能使用执行令牌的仓库范围替代安装范围。
 
-来源读取项目 main 策略需要已有连接具备 Contents:read，读取关联 PR 评审还须有对应读取能力（私有仓库为 Pull requests:read）；部署时核对 App 和本机取令牌设置均包含该读取权限。缺权限或策略读取失败会记 `task_policy_read_failed` 并拒绝该任务；关联评审读取失败记 `task_reviews_read_failed`，同样拒绝，不自动扩大权限。需要变更授权时仍交业主决定。
+来源读取项目 main 策略需要已有连接具备 Contents:read，读取关联 PR 评审还须有对应读取能力（私有仓库为 Pull requests:read）；部署时核对 App 和本机取令牌设置均包含该读取权限。缺权限或策略读取失败会记 `task_policy_read_failed` 并拒绝该任务；关联评审读取失败记 `task_reviews_read_failed`，同样拒绝，不自动扩大权限。内容被谁改过也用同一身份走 GraphQL（`userContentEdits`）核对，判据见 [任务声明契约](../bin/_task_admission.py)；读不到或认不全记 `task_edits_unreadable`，被别的账号改过记 `task_edited_by_other`，同样拒绝。需要变更授权时仍交业主决定。
 
 项目选用自定义类型文件时，升级前逐个补齐 [内置定义](../workflow/task-types.json) 中的 `participants` 结构并按实际角色填写，核对定义版本与可信任务单一致；缺少角色字段记 `task_roles_missing`，不能以旧文件自动推断角色。考生类型及其阶段指令须与部署检出的内置定义一致，项目自定义文件不能替换这一受保护契约；可另加普通类型。普通类型不要求保险箱设置；受限角色缺少标识记 `vault_setting_missing`，缺核对命令记 `installation_command_missing`，命令运行失败记 `installation_check_failed`。
 

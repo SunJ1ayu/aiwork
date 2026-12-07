@@ -17,7 +17,7 @@ import urllib.parse
 import urllib.request
 
 import _family_availability
-from _task_admission import AdmissionError, declaration, installation_safe, task_type
+from _task_admission import AdmissionError, declaration, editors as verified_editors, installation_safe, task_type
 from _aiwork_config import builder_families, builder_roles, data_path
 
 LABELS = {'aiwork:task': 'issues.task', 'aiwork:fix': 'issues.fix'}
@@ -360,6 +360,70 @@ class Backend:
             if len(batch)<100:return result
             page+=1
 
+    def graphql(self, project, query, variables):
+        repo=project['repo']
+        self.operation={'repo':repo,'path':'graphql','action':'github_read'}
+        if repo not in self.tokens:
+            self.tokens[repo]=command(project['token_command']).strip()
+            if not self.tokens[repo]:raise ValueError('empty reader credential')
+        req=urllib.request.Request('https://api.github.com/graphql',data=json.dumps(
+            {'query':query,'variables':variables}).encode(),headers={
+            'Authorization':'Bearer '+self.tokens[repo],'Accept':'application/vnd.github+json',
+            'Content-Type':'application/json','User-Agent':'aiwork-label-source'})
+        with self.open.open(req,timeout=30) as response:body=json.load(response)
+        if not isinstance(body,dict) or body.get('errors') or not isinstance(body.get('data'),dict):
+            raise ValueError('invalid GitHub GraphQL response')
+        return body['data']
+
+    EDIT=('databaseId createdAt lastEditedAt userContentEdits(first:100){totalCount '
+          'pageInfo{hasNextPage endCursor} nodes{editedAt deletedAt editor{login __typename}}}')
+
+    def editors(self, project, number, pull):
+        """{(carrier kind, entry id): verified editor logins or None} for one issue or PR.
+
+        Bodies use ('body', 0); comments and reviews keep separate key spaces
+        because their REST id counters overlap. Reading the edit history needs
+        only the access the source already has; any failure or unattributable
+        record leaves that entry unknown instead of passing. A side that is
+        done leaves the query for good, and a cursor that repeats instead of
+        advancing is a failure: a stuck feed must not idle the locked round or
+        read as an untouched body.
+        """
+        owner,name=project['repo'].split('/',1)
+        collection='pullRequest' if pull else 'issue'
+        sides=(('comments','comment'),('reviews','review')) if pull else (('comments','comment'),)
+        kind=dict(sides)
+        cursors={field:None for field,_ in sides}
+        seen={field:{None} for field,_ in sides}
+        active=[field for field,_ in sides]
+        found={}
+        while active:
+            fields='';declared=''
+            variables={'owner':owner,'name':name,'number':number}
+            for field,_ in sides:
+                if field not in active:continue
+                fields+=(' ' if fields else '')+field+'(first:100,after:$'+field+'){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'
+                declared+=(',' if declared else '')+'$'+field+':String'
+                variables[field]=cursors[field]
+            query=('query($owner:String!,$name:String!,$number:Int!,'+declared+'){'
+                   'repository(owner:$owner,name:$name){'+collection+'(number:$number){'+self.EDIT+' '+fields+'}}}')
+            root=(self.graphql(project,query,variables).get('repository') or {}).get(collection)
+            if not isinstance(root,dict):raise ValueError('invalid GitHub GraphQL response')
+            found.setdefault(('body',0),verified_editors(root))
+            for field in list(active):
+                page=root.get(field) or {}
+                for entry in page.get('nodes') or []:
+                    if isinstance(entry,dict) and entry.get('databaseId') is not None:
+                        found[(kind[field],entry['databaseId'])]=verified_editors(entry)
+                info=page.get('pageInfo') or {}
+                if info.get('hasNextPage'):
+                    cursor=info.get('endCursor')
+                    if not cursor or cursor in seen[field]:
+                        raise ValueError('invalid GitHub GraphQL response')
+                    seen[field].add(cursor);cursors[field]=cursor
+                else:active.remove(field)
+        return found
+
     def observe(self,state):
         rows=[]
         self.observation_errors=[]
@@ -432,7 +496,12 @@ class Backend:
             raise AdmissionError('task_policy_read_failed') from None
         issue = self.api(project, issue_path(n))
         comments = self.pages(project, issue_path(n, COMMENTS_SUFFIX))
-        carriers = [[dict(issue, id=0), *comments]]
+        try:
+            edits = self.editors(project, n, False)
+        except Exception:
+            raise AdmissionError('task_edits_unreadable') from None
+        carriers = [[dict(issue, id=0, editors=edits.get(('body', 0))),
+                     *[dict(entry, editors=edits.get(('comment', entry.get('id')))) for entry in comments]]]
         related = []
         seen_prs = set()
         for event in self.pages(project, issue_path(n, '/timeline')):
@@ -454,7 +523,13 @@ class Backend:
                                if review.get('state') == 'COMMENTED']
                 except Exception:
                     raise AdmissionError('task_reviews_read_failed') from None
-                carriers.append([dict(pr, id=0), *pr_comments, *reviews])
+                try:
+                    pr_edits = self.editors(project, pr['number'], True)
+                except Exception:
+                    raise AdmissionError('task_edits_unreadable') from None
+                carriers.append([dict(pr, id=0, editors=pr_edits.get(('body', 0))),
+                                 *[dict(entry, editors=pr_edits.get(('comment', entry.get('id')))) for entry in pr_comments],
+                                 *[dict(entry, editors=pr_edits.get(('review', entry.get('id')))) for entry in reviews]])
                 related.append({'pull_request': pr, 'comments': pr_comments, 'reviews': reviews})
         name, version = declaration(carriers, policy)
         path = Path(project.get('task_types_path',

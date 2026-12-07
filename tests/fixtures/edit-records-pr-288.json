@@ -1,0 +1,37 @@
+{
+ "createdAt": "2026-12-01T03:12:36Z",
+ "databaseId": 5578206628,
+ "lastEditedAt": "2026-12-01T07:06:18Z",
+ "userContentEdits": {
+  "nodes": [
+   {
+    "deletedAt": null,
+    "editedAt": "2026-12-01T07:06:18Z",
+    "editor": {
+     "__typename": "Bot",
+     "login": "aiwork-build-codex"
+    }
+   },
+   {
+    "deletedAt": null,
+    "editedAt": "2026-12-01T03:56:17Z",
+    "editor": {
+     "__typename": "Bot",
+     "login": "aiwork-build-codex"
+    }
+   },
+   {
+    "deletedAt": null,
+    "editedAt": "2026-12-01T03:12:36Z",
+    "editor": {
+     "__typename": "Bot",
+     "login": "aiwork-build-codex"
+    }
+   }
+  ],
+  "pageInfo": {
+   "hasNextPage": false
+  },
+  "totalCount": 3
+ }
+}
