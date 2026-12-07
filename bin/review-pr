@@ -28,6 +28,7 @@ import _review_ci
 from _review_dispatch import DispatchStopped, StopReason, dispatch
 from _review_result import ADAPTER_IDENTITIES, leg_identity, sha256_bytes
 from _review_findings import archive_findings, report_requirement
+from _review_publication_filter import filter_report
 from _aiwork_config import (
     check_app_role, ConfigError, check_programs, data_dir, data_path, prune_data, program,
 )
@@ -1051,10 +1052,11 @@ def main() -> int:
                 note_availability(result, attempt_directory)
                 model = publishable_model(result)
                 report = _leg_session.review_report(report_path)
+                report, publication_verdict = filter_report(report, result["verdict"], diff)
                 identity = leg_identity(selected_leg, model)
                 if identity is None or identity[0] != family or not model.startswith(identity[1]):
                     raise ReviewError("review leg model does not match selected family")
-                block = {"verdict": result["verdict"], "head_sha": pr["head"]["sha"],
+                block = {"verdict": publication_verdict, "head_sha": pr["head"]["sha"],
                          "model": model, "family": family, "completeness": completeness(result)}
                 body = build_body(selected_leg, model, report, block, notices=notices)
                 save_publication(directory, body=body, repository=repository, number=args.pr,

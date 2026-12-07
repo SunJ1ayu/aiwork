@@ -516,6 +516,13 @@ export function decide(facts, policy) {
   // 判卷面 / high / 作者 UNKNOWN 仍走业主批准 + 合并标签；未配置 review_dispatch 保持原行为。
   const targetOk = passFamilies.length >= plan.target;
   const directReasons = [];
+  // Publication filtering preserves PASS coverage; only automatic merging
+  // waits for the summary's independent classification.
+  if (facts.reviews.some((r) => reviewHeads.has(r.commit_id)
+      && r.login?.toLowerCase() === policy.reviewer_bot?.toLowerCase()
+      && String(r.body ?? "").includes("## 未指明本单起因、已按 P2 发布"))) {
+    directReasons.push("发布前有 P1 按 P2 发布，等待汇总核实");
+  }
   if (policy.review_dispatch) {
     if (unexpectedDirectRecords.length) {
       const shown = unexpectedDirectRecords.slice(0, 5);

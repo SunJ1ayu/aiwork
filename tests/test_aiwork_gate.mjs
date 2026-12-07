@@ -1282,3 +1282,22 @@ test("summary skill 的降级记录定义直接生成关卡对照用例", () => 
   assert.match(result.summary, /汇总降级/);
   assert.doesNotMatch(result.summary, /❌ G5/);
 });
+
+test('发布前改级的真实正文算合格PASS但禁止直接合并', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `import sys,json
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+f=dict(severity='P1',location=dict(path='a.py',line_start=1,line_end=1),trigger='调用',rule='规则')
+r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+body,verdict=filter_report(r,'BLOCK','')
+print(body+'\\n\x60\x60\x60json\\n'+json.dumps(dict(verdict=verdict,head_sha='${HEAD}',model='gpt-5-codex',family='openai',completeness='complete'))+'\\n\x60\x60\x60')`;
+  const body = execFileSync('python3', ['-c', script], {cwd: new URL('..', import.meta.url), encoding:'utf8'});
+  assert.deepEqual(conclusionLines(body), ['PASS']);
+  assert.equal(parseReviewBlock(body).value.verdict, 'PASS');
+  const reviews = twoFamilies();
+  reviews[0].body = body;
+  const result = decide(facts({reviews}), downgradePolicy);
+  assert.equal(result.conclusion, 'success', result.summary);
+  assert.equal(result.direct_merge.ok, false, result.summary);
+});
