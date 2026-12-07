@@ -139,11 +139,76 @@ class FindingsTest(unittest.TestCase):
                                    rules_sha='d' * 40, repository='example/repo')
         self.assertIn(findings.requirement(), task)
         example = findings.requirement().split('```aiwork-findings\n', 1)[1].split('\n```', 1)[0]
-        parsed = findings.parse_findings('实际检查 bin/example.py，发现返回错误。\nConclusion: BLOCK\n'
+        parsed = findings.parse_findings('实际检查完成，没有发现。\nConclusion: PASS\n'
                                          + '```aiwork-findings\n' + example + '\n```\n')
         self.assertEqual(parsed['status'], 'ok')
-        self.assertEqual(parsed['findings'][0]['severity'], 'P1')
-        self.assertTrue(parsed['findings'][0]['rule'])
+        self.assertEqual(parsed['findings'], [])
+
+    def test_last_instructions_after_long_diff_produce_a_readable_report(self):
+        from test_review_pr import load_script
+        publisher = load_script()
+        pr = dict(head=dict(sha='a' * 40, ref='topic'), base=dict(sha='b' * 40, ref='main'))
+        diff = 'diff --git a/file b/file\n' + '+line\n' * 20000
+        task = publisher.task_text(1, pr, 'c' * 40, ['file'], diff, 'rules', 'none',
+                                   rules_sha='d' * 40, repository='example/repo')
+        tail = task[task.index(diff) + len(diff):]
+        self.assertIn(publisher.CONCLUSION_REQUIREMENT, tail)
+        self.assertIn(findings.requirement(), tail)
+        self.assertTrue(task.endswith(findings.requirement() + '\n'))
+        example = tail.split('```aiwork-findings\n', 1)[1].split('\n```', 1)[0]
+        for items in ([], [finding()]):
+            payload = json.loads(example)
+            payload['findings'] = items
+            verdict = 'BLOCK' if items else 'PASS'
+            self.assertIn('Conclusion: ' + verdict, tail)
+            written = ('实际检查的证据与发现。\nConclusion: ' + verdict
+                       + '\n\n```aiwork-findings\n' + json.dumps(payload) + '\n```\n')
+            parsed = findings.parse_findings(written)
+            self.assertEqual(parsed['status'], 'ok')
+            self.assertEqual(parsed['findings'], items)
+
+    def test_repeated_openers_are_rejected_without_a_long_scan(self):
+        command = [sys.executable, '-c',
+                   'import sys; from _review_findings import parse_findings; '
+                   'print(parse_findings(sys.stdin.read())["status"])']
+        completed = subprocess.run(command, input='```aiwork-findings\n' * 50000,
+                                   text=True, capture_output=True, timeout=5,
+                                   env=dict(os.environ, PYTHONPATH=str(ROOT / 'bin')))
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), 'invalid')
+
+    def test_archive_keeps_result_and_report_when_sidecar_is_missing(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result, source = root / 'result.json', root / 'report.md'
+            result.write_text('{"run_id":"sample"}')
+            source.write_text(report([]))
+            target = root / 'retained'
+            findings.archive_findings(result, source, target, dict(run_id='sample'))
+            self.assertEqual((target / 'result.json').read_bytes(), result.read_bytes())
+            self.assertEqual((target / 'report.md').read_bytes(), source.read_bytes())
+            self.assertFalse((target / 'result.findings.json').exists())
+            self.assertEqual(json.loads((target / 'context.json').read_text())['findings_sidecar'],
+                             'missing')
+
+    def test_sidecar_write_failure_does_not_change_a_valid_terminal_result(self):
+        from _review_result import load_result
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            result, source = root / 'result.json', root / 'report.md'
+            source.write_text(report([]).replace('BLOCK', 'PASS'))
+            # The result can be written, but replacement of the sidecar cannot.
+            findings.sidecar_path(result).mkdir()
+            emitted = subprocess.run(
+                [sys.executable, str(ROOT / 'bin/_review_result.py'), 'emit',
+                 '--result', str(result), '--run-id', 'sample', '--name', 'subcodex',
+                 '--family', 'openai', '--adapter', 'subcodex', '--exit-code', '0',
+                 '--task-sha256', 'sha256:' + 'a' * 64, '--report', str(source), '--log', str(source)],
+                text=True, capture_output=True)
+            self.assertEqual(emitted.returncode, 0, emitted.stderr)
+            self.assertEqual(load_result(result)['verdict'], 'PASS')
+            self.assertEqual(load_result(result)['failure_kind'], 'none')
+            self.assertIn('findings', emitted.stderr)
 
     def test_emit_saves_sidecar_without_affecting_terminal_result(self):
         from _review_result import load_result, sha256_file

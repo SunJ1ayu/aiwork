@@ -1368,6 +1368,14 @@ class ReviewPrTests(unittest.TestCase):
         self.assertEqual(calls['leg_runs'], 1)
         self.assertEqual(len(calls['github_writes']), 1)
 
+    def test_findings_archive_failure_does_not_stop_review_publication(self):
+        with patch.object(self.review, 'archive_findings', side_effect=OSError('archive unavailable')):
+            rc, calls, _stdout, stderr = self.run_main_with_leg_result('gpt-5.6', dry_run=False)
+        self.assertEqual(rc, 0, stderr)
+        self.assertEqual(len(calls['github_writes']), 1)
+        self.assertIn('findings', stderr)
+        self.assertNotIn('archive unavailable', stderr)
+
     def test_private_review_body_is_refused_without_echoing_report_or_leg_stderr(self):
         marker = 'private-marker'
         rc, calls, stdout, stderr = self.run_main_with_leg_result(
