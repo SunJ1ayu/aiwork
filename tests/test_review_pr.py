@@ -1410,7 +1410,10 @@ class ReviewPrTests(unittest.TestCase):
                 self.assertEqual(calls['github_writes'], [])
                 self.assertEqual(stdout, '')
                 if terms:
-                    self.assertIn('review-body.md:7 私人词第 1 条', stderr)
+                    saved = next(iter(calls['archives'].values()))['review-body.md'].decode()
+                    line = next(i for i, text in enumerate(saved.splitlines(), 1)
+                                if terms.strip() in text)
+                    self.assertIn(f'review-body.md:{line} 私人词第 1 条', stderr)
                     self.assertNotIn(terms.strip(), stderr)
                 else:
                     self.assertIn('请建立并填写本机私人词表', stderr)

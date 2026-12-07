@@ -1,3 +1,9 @@
+#!/usr/bin/env python3
+import os
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _no_egress  # noqa: F401,E402
+
 import json
 import subprocess
 import tempfile
