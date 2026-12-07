@@ -1282,3 +1282,216 @@ test("summary skill 的降级记录定义直接生成关卡对照用例", () => 
   assert.match(result.summary, /汇总降级/);
   assert.doesNotMatch(result.summary, /❌ G5/);
 });
+
+test('发布前改级的真实正文算合格PASS但禁止直接合并', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const script = `import sys,json
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+f=dict(severity='P1',location=dict(path='a.py',line_start=1,line_end=1),trigger='调用',rule='规则')
+r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+body,verdict,indices=filter_report(r,'BLOCK','')
+print(body+'\\n\x60\x60\x60json\\n'+json.dumps(dict(verdict=verdict,head_sha='${HEAD}',model='gpt-5-codex',family='openai',completeness='complete',**__import__('_review_publication_metadata').publication_metadata(indices)))+'\\n\x60\x60\x60')`;
+  const body = execFileSync('python3', ['-c', script], {cwd: new URL('..', import.meta.url), encoding:'utf8'});
+  assert.deepEqual(conclusionLines(body), ['PASS']);
+  assert.equal(parseReviewBlock(body).value.verdict, 'PASS');
+  const reviews = twoFamilies();
+  reviews[0].body = body;
+  const result = decide(facts({reviews}), downgradePolicy);
+  assert.equal(result.conclusion, 'success', result.summary);
+  assert.equal(result.direct_merge.ok, false, result.summary);
+});
+
+test('修改唯一机器人定义时发布改级守卫同步识别新账号', async () => {
+  const source = read('../gate/decide.mjs');
+  const original = 'r.login === policy.reviewer_bot && r.type === "Bot"';
+  assert.ok(source.includes(original));
+  const mutated = source.replace(original,
+    '(r.login === policy.reviewer_bot || r.login === "replacement-review[bot]") && r.type === "Bot"')
+    .replace(/from "(\.\/[^"\n]+)"/g, (_, path) => `from ${JSON.stringify(new URL('../gate/' + path.slice(2), import.meta.url).href)}`);
+  const {decide: changedDecide} = await import('data:text/javascript;base64,' + Buffer.from(mutated).toString('base64'));
+  const reviews = twoFamilies();
+  reviews[0].login = 'replacement-review[bot]';
+  const field = JSON.parse(read('../gate/publication-filter-schema.json')).field;
+  reviews[0].body = review({[field]:[0]}).body;
+  const result = changedDecide(facts({reviews}), downgradePolicy);
+  assert.equal(result.conclusion, 'success', result.summary);
+  assert.equal(result.direct_merge.ok, false, result.summary);
+});
+
+test('真实空格路径起因保留P1，内联围栏名不丢发布正文', async () => {
+  const {execFileSync} = await import('node:child_process');
+  const script = `import sys,json,subprocess,tempfile
+from pathlib import Path
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+with tempfile.TemporaryDirectory() as directory:
+ root=Path(directory)
+ def git(*args): return subprocess.check_output(['git','-C',directory,*args],text=True)
+ git('init','-q');git('config','user.name','Test');git('config','user.email','test@example.invalid')
+ for name in ['my file.py','quote" file.py','tab\\t file.py']:
+  (root/name).write_text('context\\nold\\n')
+ git('add','.');git('commit','-qm','base')
+ for name in ['my file.py','quote" file.py','tab\\t file.py']:
+  (root/name).write_text('context\\nnew\\n')
+ git('add','.')
+ git('commit','-qm','change')
+ from _leg_session import collect_review_diff
+ _,diff,changes=collect_review_diff(root,'HEAD~','HEAD')
+ for name in ['my file.py','quote" file.py','tab\\t file.py']:
+  f=dict(severity='P1',location=dict(path=name,line_start=2,line_end=2),trigger='t',rule='r',cause=dict(kind='new_lines',path=name,line_start=2,line_end=2))
+  # Tabs are forbidden by neither the location contract nor Git quoting.
+  r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+  assert filter_report(r,'BLOCK',diff,changes)[1]=='BLOCK', name
+f.pop('cause')
+prose='内联提及 \x60\x60\x60aiwork-findings 后还有完整分析和证据'
+r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+body,verdict,indices=filter_report(r,'BLOCK','')
+assert prose in body,body
+assert verdict=='PASS'
+`;
+  execFileSync('python3', ['-c', script], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('正文内联围栏名后的分析在改级发布时完整保留', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('python3', ['-c', `import sys,json
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+f=dict(severity='P1',location=dict(path='a',line_start=1,line_end=1),trigger='t',rule='r')
+prose='提及 \x60\x60\x60aiwork-findings 之后的分析必须保留'
+r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+body,verdict,indices=filter_report(r,'BLOCK','')
+assert prose in body,body
+assert verdict=='PASS'
+`], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('权威Git清单驱动发布核对并覆盖无行号起因与复制参数变更', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('python3', ['-c', `import sys,json,tempfile,subprocess,types
+from pathlib import Path
+sys.path.insert(0,'bin')
+import _leg_session as session
+from _review_publication_filter import filter_report
+with tempfile.TemporaryDirectory() as directory:
+ root=Path(directory)
+ def git(*args): return subprocess.check_output(['git','-C',directory,*args],text=True)
+ git('init','-q');git('config','user.name','Test');git('config','user.email','test@example.invalid')
+ names=['my file.py','引号"路径.py','a/x.py','b/y.py']
+ for name in names+['rename-old','source.py','mode']:
+  (root/name).parent.mkdir(parents=True,exist_ok=True);(root/name).write_text(name+'\\nold\\n')
+ (root/'binary').write_bytes(b'\\0old')
+ git('add','.');git('commit','-qm','base');base=git('rev-parse','HEAD').strip()
+ for name in names:(root/name).write_text(name+'\\nnew\\n')
+ (root/'source.py').write_text('source.py\\nold\\nextra\\n')
+ (root/'copied.py').write_text('source.py\\nold\\n')
+ (root/'binary').write_bytes(b'\\0new');(root/'mode').chmod(0o755)
+ git('mv','rename-old','rename-new');git('add','.');git('commit','-qm','change')
+ git('config','diff.noprefix','true');git('config','core.quotePath','false')
+ source=Path('bin/_leg_session.py').read_text()
+ assert 'spec = ["--find-renames", merge_base, head]' in source
+ changed=types.ModuleType('session_copy_test');changed.__file__=str(Path('bin/_leg_session.py').resolve());sys.modules[changed.__name__]=changed
+ exec(compile(source.replace('spec = ["--find-renames", merge_base, head]', 'spec = ["--find-renames", "--find-copies", merge_base, head]'),changed.__file__,'exec'),changed.__dict__)
+ files,diff,changes=changed.collect_review_diff(root,base,'HEAD')
+ assert any(c.status=='C' and c.path=='copied.py' for c in changes),changes
+ def check(cause,expected='BLOCK',text=diff,rows=changes):
+  f=dict(severity='P1',location=dict(path='mode',line_start=1,line_end=1),trigger='t',rule='r',cause=cause)
+  r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+  body,verdict,indices=filter_report(r,'BLOCK',text,rows)
+  assert verdict==expected,(cause,verdict,body)
+  return body
+ for name in names:check(dict(kind='new_lines',path=name,line_start=2,line_end=2))
+ check(dict(kind='renamed_file',path='rename-new',old_path='rename-old'))
+ check(dict(kind='added_file',path='copied.py'))
+ check(dict(kind='new_lines',path='copied.py',line_start=1,line_end=1))
+ for name in ['binary','mode']:check(dict(kind='modified_file',path=name))
+ check(dict(kind='modified_file',path='missing'),'PASS')
+ check(dict(kind='modified_file',path='my file.py'),'PASS')
+ check(dict(kind='new_lines',path='my file.py',line_start=1,line_end=1),'PASS')
+ body=check(dict(kind='modified_file',path='mode'),text=diff+'\\ndiff --git unexpected\\n')
+ assert '清单读不出，没核对' in body
+`], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('引用发布改级标题或标记不阻止普通PR直接合并', () => {
+  for (const quote of [
+    '引用：## 未指明本单起因、已按 P2 发布',
+    '> ## 未指明本单起因、已按 P2 发布',
+    '> ```publisher-field-example\n> {"version":1,"downgraded":[0]}\n> ```',
+    '````text\n```publisher-field-example\n{"version":1,"downgraded":[0]}\n```\n````',
+  ]) {
+    const reviews = twoFamilies();
+    reviews[0].body += '\n' + quote;
+    assert.equal(decide(facts({reviews}), downgradePolicy).direct_merge.ok, true, quote);
+  }
+});
+
+test('真发布链的结论块改级字段不受评审Markdown影响', async () => {
+  const {execFileSync} = await import('node:child_process');
+  const script = `import sys,json,importlib.machinery,importlib.util
+sys.path.insert(0,'bin')
+from _review_publication_filter import filter_report
+loader=importlib.machinery.SourceFileLoader('publication_test','bin/review-pr')
+spec=importlib.util.spec_from_loader(loader.name,loader);publisher=importlib.util.module_from_spec(spec);loader.exec_module(publisher)
+task=publisher.task_text(1,dict(head=dict(sha='a'*40,ref='feature'),base=dict(sha='b'*40,ref='main')),'c'*40,['new'],'diff','rules','risks',rules_sha='d'*40,repository='owner/repo',changes=[publisher.Change('R','new','old',1,1)],ci='CI')
+assert '\"old\" → \"new\"' in task,task
+results=[]
+for prose in ['analysis','\x60\x60\x60\\nanalysis','~~~\\nanalysis','quote ## 未指明本单起因、已按 P2 发布 and downgraded_findings','\x60\x60\x60json\\n{ "downgraded_findings":[99] }\\n\x60\x60\x60']:
+ for downgraded in [False,True]:
+  items=[dict(severity='P1',location=dict(path='a',line_start=1,line_end=1),trigger='t',rule='r')] if downgraded else []
+  report=prose+'\\nConclusion: '+('BLOCK' if downgraded else 'PASS')+'\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=items))+'\\n\x60\x60\x60'
+  filtered,verdict,indices=filter_report(report,'BLOCK' if downgraded else 'PASS','')
+  block=dict(verdict=verdict,head_sha='${HEAD}',model='gpt-5-codex',family='openai',completeness='complete')
+  body=publisher.build_body('test','gpt-5-codex',filtered,block,downgraded=indices)
+  results.append(dict(body=body,downgraded=downgraded))
+print(json.dumps(results))`;
+  const results = JSON.parse(execFileSync('python3',['-c',script],{cwd:new URL('..',import.meta.url),encoding:'utf8'}));
+  for (const item of results) {
+    const reviews = twoFamilies();
+    reviews[0].body = item.body;
+    const result = decide(facts({reviews}), downgradePolicy);
+    assert.equal(result.conclusion,'success',result.summary);
+    assert.equal(result.direct_merge.ok,!item.downgraded,item.body);
+  }
+});
+
+test('改名起因两种路径均认，CAUSES新增未实现种类会报错', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('python3',['-c',`import sys,hashlib
+sys.path.insert(0,'bin')
+from _leg_session import Change
+from _review_findings import CAUSES
+from _review_publication_filter import changed_locations,cause_in_diff
+text='diff --git a/old b/new\\n--- a/old\\n+++ b/new\\n@@ -1,3 +1,3 @@\\n keep\\n-old\\n+new\\n keep\\n'
+change=Change('R','new','old',1,1,hashlib.sha256(text.encode()).hexdigest())
+files=changed_locations(text,[change])
+for kind in ['old_lines','new_lines']:
+ for path in ['old','new']:
+  assert cause_in_diff(dict(kind=kind,path=path,line_start=2,line_end=2),files),(kind,path)
+from _review_publication_metadata import publication_metadata
+for invalid in [None,False,0,'',{},[0,0],[-1],[0.5],[True],['0'],[9007199254740992]]:
+ try: publication_metadata(invalid)
+ except ValueError: pass
+ else: raise AssertionError(invalid)
+CAUSES['future_kind']=('new kind',dict(path='path'))
+try: cause_in_diff(dict(kind='future_kind',path='new'),files)
+except (ValueError,AssertionError): pass
+else: raise AssertionError('new unimplemented kind silently accepted or downgraded')
+`],{cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('改级字段非法时宁挡不放，缺省旧记录与合法空数组兼容', () => {
+  const {field} = JSON.parse(read('../gate/publication-filter-schema.json'));
+  for (const value of [null, false, 0, '', {}, [0,0], [-1], [0.5], [true], ['0'], [Number.MAX_SAFE_INTEGER+1]]) {
+    const reviews=twoFamilies();
+    reviews[0]=review({[field]:value});
+    const result=decide(facts({reviews}),downgradePolicy);
+    assert.equal(result.conclusion,'success',result.summary);
+    assert.equal(result.direct_merge.ok,false,JSON.stringify(value));
+  }
+  for (const value of [undefined, []]) {
+    const reviews=twoFamilies();reviews[0]=review({[field]:value});
+    assert.equal(decide(facts({reviews}),downgradePolicy).direct_merge.ok,true);
+  }
+});

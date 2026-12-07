@@ -1,3 +1,4 @@
+import { hasPublicationDowngrades } from "./publication-filter.mjs";
 import { builderFamilies } from "./builders.mjs";
 import { isMergeRequester } from "./merge-request.mjs";
 
@@ -516,6 +517,14 @@ export function decide(facts, policy) {
   // 判卷面 / high / 作者 UNKNOWN 仍走业主批准 + 合并标签；未配置 review_dispatch 保持原行为。
   const targetOk = passFamilies.length >= plan.target;
   const directReasons = [];
+  // Publication filtering preserves PASS coverage; only automatic merging
+  // waits for the summary's independent classification.
+  if (onHead.some((r) => {
+    const parsed = parseReviewBlock(r.body);
+    return parsed.ok && hasPublicationDowngrades(parsed.value);
+  })) {
+    directReasons.push("发布前有 P1 按 P2 发布，等待汇总核实");
+  }
   if (policy.review_dispatch) {
     if (unexpectedDirectRecords.length) {
       const shown = unexpectedDirectRecords.slice(0, 5);
