@@ -29,17 +29,13 @@ CAUSES = {
 }
 FIELDS = dict(severity=' / '.join(SEVERITIES), location=LOCATION,
               trigger='非空文字：怎么触发', rule='非空文字：规矩文件及具体条款')
-EXAMPLE = dict(version=VERSION, findings=[dict(
-    severity='P1', location=dict(path='bin/example.py', line_start=12, line_end=14),
-    trigger='正常调用 example() 时返回错误结果。',
-    rule='REVIEW-RULES.md 第二节第 1 条：结果错。',
-    cause=dict(kind='new_lines', path='bin/example.py', line_start=12, line_end=14))])
+EXAMPLE = dict(version=VERSION, findings=[])
 
 
 def requirement() -> str:
     return (
         '正文先按既有结论行要求收尾，随后在报告结尾独占附一个 ' + FENCE
-        + ' 代码块，只写 JSON，不写注释；块后不写其他内容。'
+        + ' 代码块（围栏顶格），只写 JSON，不写注释；块后不写其他内容。'
         f'根对象固定为 version={VERSION}、findings 数组；无发现也要写空数组。'
         '每条发现必填字段如下（不猜测、不省略）：\n'
         + json.dumps(FIELDS, ensure_ascii=False, indent=2)
@@ -47,9 +43,16 @@ def requirement() -> str:
         '并填写该种类列出的所有字段。P2 / P3 可省略 cause。\n'
         + json.dumps({kind: dict(meaning=meaning, fields=fields)
                       for kind, (meaning, fields) in CAUSES.items()}, ensure_ascii=False, indent=2)
-        + '\n位置行号包含首尾，结束不得早于起始。示例（替换为真实发现；不要照抄）：\n'
+        + '\n位置行号包含首尾，结束不得早于起始。下面是没有发现时的示例；有发现时用实际证据填数组：\n'
         + '```' + FENCE + '\n' + json.dumps(EXAMPLE, ensure_ascii=False, indent=2) + '\n```\n'
     )
+
+
+def report_requirement(conclusion_requirement: str) -> str:
+    """Scope the unchanged conclusion menu and append the report contract."""
+    return ('以下原有结论行要求中的「结尾」指评审正文的结尾；'
+            '完整报告的收尾格式见紧随其后的清单契约。\n'
+            + conclusion_requirement + '\n\n' + requirement())
 
 
 def _nonempty(value):
@@ -75,8 +78,11 @@ def parse_findings(report: str) -> dict:
         error('report', 'missing')
         return parsed
     parsed['status'] = 'invalid'
+    if len(starts) != 1:
+        error('report', 'fence')
+        return parsed
     match = re.search(r'^```' + FENCE + r'\r?\n(.*?)\r?\n```[ \t]*\s*\Z', report, re.M | re.S)
-    if len(starts) != 1 or match is None:
+    if match is None:
         error('report', 'fence')
         return parsed
 
@@ -164,7 +170,7 @@ def sidecar_path(result: Path) -> Path:
 
 
 def save_findings(result: Path, report: Path | None) -> None:
-    """Called only by the terminal result's winning writer, not by the model."""
+    """The winning terminal writer records data; consumers verify both digests."""
     raw = report.read_bytes() if report is not None and report.is_file() else None
     try:
         value = parse_findings(raw.decode('utf-8') if raw is not None else '')
@@ -192,14 +198,20 @@ def save_findings(result: Path, report: Path | None) -> None:
 
 
 def archive_findings(result: Path, report: Path, destination: Path, context: dict) -> None:
-    """Retain data before review-pr deletes its temporary checkout, even on PASS."""
+    """Retain data before checkout deletion, even on PASS.
+
+    result.json keeps its original evidence locator; it is an archival record,
+    not a source for recomputing coverage after that locator disappears.
+    """
     destination.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if not sidecar_path(result).is_file():
+        context = dict(context, findings_sidecar='missing')
     with tempfile.TemporaryDirectory(prefix='.findings-', dir=destination.parent) as temporary:
         stage = Path(temporary) / 'record'
         stage.mkdir(mode=0o700)
         for source, name in ((result, 'result.json'),
                              (sidecar_path(result), 'result.findings.json'), (report, 'report.md')):
-            if name != 'report.md' or source.is_file():
+            if name == 'result.json' or source.is_file():
                 shutil.copyfile(source, stage / name)
                 (stage / name).chmod(0o600)
         (stage / 'context.json').write_text(json.dumps(context, ensure_ascii=True) + '\n')

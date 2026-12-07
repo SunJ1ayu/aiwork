@@ -850,7 +850,10 @@ def main() -> int:
             written = write_result_no_clobber(args.result, result)
             if written:
                 from _review_findings import save_findings
-                save_findings(args.result, args.report)
+                try:
+                    save_findings(args.result, args.report)
+                except OSError:
+                    print('review-result: findings not saved; terminal result unchanged', file=sys.stderr)
             print(json.dumps({"path": os.fspath(args.result), "written": written}, separators=(",", ":")))
             return 0
         if args.command == "facts":
