@@ -82,7 +82,9 @@ def snapshot_git(commands):
         if "merge-base" in command:
             return "c" * 40
         if "--binary" in command:
-            return "patch"
+            return ("diff --git a/src/a.py b/src/a.py\n"
+                    "--- a/src/a.py\n+++ b/src/a.py\n"
+                    "@@ -0,0 +1 @@\n+added\n")
         if kwargs.get("binary"):
             if "--numstat" in command:
                 return b"1\t0\tsrc/a.py\0"
@@ -1902,13 +1904,16 @@ grep -q -F -- "$3" "$clone/$4"
         commands = []
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(self.session, "run", side_effect=snapshot_git(commands)):
-            _, base, files, *_rest = self.session.snapshot(FAKE_TOKEN, pr, Path(temporary),
+            _, base, files, diff, changes = self.session.snapshot(FAKE_TOKEN, pr, Path(temporary),
                                                          repository="SunJ1ayu/aiwork")
         fetch = next(command for command in commands if "fetch" in command)
         self.assertIn("https://github.com/SunJ1ayu/aiwork.git", fetch)
         self.assertNotIn("https://github.com/SunJ1ayu/OpenDesign.git", fetch)
         self.assertIn("refs/heads/main:refs/aiwork/main", fetch)
         self.assertEqual((base, files), ("c" * 40, ["src/a.py"]))
+        import hashlib
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0].diff_sha256, hashlib.sha256(diff.encode()).hexdigest())
 
     def test_snapshot_fetch_is_time_bounded_and_stays_on_the_measured_transport(self):
         # 评审机 2026-11-21 实测（issue #193）：同一份快照默认 HTTP/2 十次只成三次、
