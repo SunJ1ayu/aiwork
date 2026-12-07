@@ -387,13 +387,16 @@ class Backend:
         """
         owner,name=project['repo'].split('/',1)
         collection='pullRequest' if pull else 'issue'
-        query=('query($owner:String!,$name:String!,$number:Int!,$comments:String,$reviews:String){'
-               'repository(owner:$owner,name:$name){'+collection+'(number:$number){'+self.EDIT+
-               ' comments(first:100,after:$comments){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'+
-               (' reviews(first:100,after:$reviews){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'
-                if pull else '')+'}}}')
+        fields='comments(first:100,after:$comments){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'
+        declared='$comments:String'
+        if pull:
+            fields+=' reviews(first:100,after:$reviews){pageInfo{hasNextPage endCursor}nodes{'+self.EDIT+'}}'
+            declared+=',$reviews:String'
+        query=('query($owner:String!,$name:String!,$number:Int!,'+declared+'){'
+               'repository(owner:$owner,name:$name){'+collection+'(number:$number){'+self.EDIT+' '+fields+'}}}')
         found={}
-        after={'comments':None,'reviews':None}
+        after={'comments':None}
+        if pull:after['reviews']=None
         while True:
             root=(self.graphql(project,query,dict({'owner':owner,'name':name,'number':number},**after))
                   .get('repository') or {}).get(collection)
