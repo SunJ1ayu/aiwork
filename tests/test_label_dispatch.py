@@ -456,10 +456,11 @@ class EditProvenance(unittest.TestCase):
         return backend, entries
 
     def attribute(self, backend, edits):
-        """按载体条目 id 挂编辑记录判定结果；正文用 0。"""
+        """按载体种类和条目 id 挂编辑记录判定结果；正文用 ('body', 0)。"""
         def editors(project, number, pull):
-            return ({0: edits['issue'], 3: edits['comment']} if not pull
-                    else {0: edits['pr'], 4: edits['pr_comment'], 5: edits['review']})
+            return ({('body', 0): edits['issue'], ('comment', 3): edits['comment']} if not pull
+                    else {('body', 0): edits['pr'], ('comment', 4): edits['pr_comment'],
+                          ('review', 5): edits['review']})
         backend.editors = editors
 
     def test_edit_records_judge_attribution(self):
@@ -621,7 +622,8 @@ class EditProvenance(unittest.TestCase):
             return issue_pages.pop(0)
         backend.graphql = graphql
         self.assertEqual(backend.editors(PROJECT, 1, False),
-                         {0: [], 300: ['summary', 'summary'], 301: ['intruder', 'owner']})
+                         {('body', 0): [], ('comment', 300): ['summary', 'summary'],
+                          ('comment', 301): ['intruder', 'owner']})
         self.assertEqual([variables for _, variables in calls],
                          [{'owner': 'example', 'name': 'project', 'number': 1, 'comments': None},
                           {'owner': 'example', 'name': 'project', 'number': 1, 'comments': 'next'}])
@@ -638,10 +640,189 @@ class EditProvenance(unittest.TestCase):
                          'nodes': [node(5, self_edit, '2026-12-02T13:00:00Z')]})}}
         backend.graphql = pr_graphql
         self.assertEqual(backend.editors(PROJECT, 2, True),
-                         {0: ['intruder', 'owner'], 5: ['summary', 'summary']})
+                         {('body', 0): ['intruder', 'owner'], ('review', 5): ['summary', 'summary']})
         for query, variables in pr_calls:
             with self.subTest(variables=variables):
                 self.assertEqual(set(re.findall(r'\$([A-Za-z]+)', query)), set(variables))
+
+class RealEditFixtures(unittest.TestCase):
+    """真实 GitHub 编辑记录夹具的四种形状；取数方式见 fixtures/edit-records.md。"""
+
+    def load(self, name):
+        return json.loads((Path(__file__).resolve().parent / 'fixtures' / name).read_text())
+
+    def test_never_edited_body_reads_empty(self):
+        from _task_admission import editors as body_editors
+        self.assertEqual(body_editors(self.load('edit-records-issue-311.json')), [])
+
+    def test_self_edited_comment_recognises_its_author(self):
+        from _task_admission import editors as body_editors
+        logins = body_editors(self.load('edit-records-pr-342-comment.json'))
+        self.assertEqual(logins, ['aiwork-review[bot]'] * 10)
+
+    def test_title_edited_pr_stays_readable(self):
+        from _task_admission import editors as body_editors
+        # 改过标题也改过正文：记录回到创建那条，认得出是谁改的，不会读不出
+        logins = body_editors(self.load('edit-records-pr-288.json'))
+        self.assertEqual(logins, ['aiwork-build-codex[bot]'] * 3)
+
+    def test_hundred_record_body_reads_through(self):
+        from _task_admission import editors as body_editors
+        # 100 条上限那份只钉住能读通；更早记录被挤掉的缺口见 #343 第 4 条
+        logins = body_editors(self.load('edit-records-issue-43.json'))
+        self.assertEqual(logins, ['sunj1ayubot'] * 100)
+
+    def test_fixtures_feed_backend_editors(self):
+        comment = self.load('edit-records-pr-342-comment.json')
+        body = self.load('edit-records-issue-311.json')
+        backend = d.Backend({})
+        def graphql(project, query, variables):
+            return {'repository': {'pullRequest': dict(body,
+                comments={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                          'nodes': [comment]},
+                reviews={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                         'nodes': []})}}
+        backend.graphql = graphql
+        self.assertEqual(backend.editors(PROJECT, 342, True),
+                         {('body', 0): [], ('comment', 7483763160): ['aiwork-review[bot]'] * 10})
+
+    def test_fixtures_feed_declaration_verdicts(self):
+        from _task_admission import declaration, editors as body_editors
+        def entry(name, node):
+            return {'id': 1, 'user': {'login': name}, 'editors': body_editors(node),
+                    'body': '## 任务单\n类型 `pull-request` `version` 1'}
+        never = self.load('edit-records-issue-311.json')
+        self_edited = self.load('edit-records-pr-342-comment.json')
+        titled = self.load('edit-records-pr-288.json')
+        huge = self.load('edit-records-issue-43.json')
+        # 四种真实形状配各自的真实作者：从没改过、自改的认得出作者、改标题的
+        # 不读不出、100 条的能读通，判据全部照常认
+        self.assertEqual(declaration([[entry('owner', never)]], {'owner': 'owner'}),
+                         ('pull-request', 1))
+        for name, node in (('aiwork-review[bot]', self_edited),
+                           ('aiwork-build-codex[bot]', titled),
+                           ('sunj1ayubot', huge)):
+            with self.subTest(name=name):
+                self.assertEqual(declaration([[entry(name, node)]], {'owner': name}),
+                                 ('pull-request', 1))
+        # 真实编辑者不是单子作者时照样拒：#288 的记录只能算 codex 的
+        with self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
+            declaration([[entry('owner', titled)]], {'owner': 'owner'})
+
+class EditRecordFetch(unittest.TestCase):
+    """编辑记录取数：不同对象的编号分开存，翻页不重读、不空转。"""
+
+    def node(self, database_id, records=(), last_edited=None, total=None):
+        return {'databaseId': database_id, 'createdAt': '2026-12-02T12:00:00Z',
+                'lastEditedAt': last_edited,
+                'userContentEdits': {'totalCount': len(records) if total is None else total,
+                                     'pageInfo': {'hasNextPage': False},
+                                     'nodes': [dict(r) for r in records]}}
+
+    def record(self, login, edited_at, deleted_at=None, kind='User'):
+        return {'editedAt': edited_at, 'deletedAt': deleted_at,
+                'editor': {'login': login, '__typename': kind} if login else None}
+
+    def test_comment_and_review_ids_do_not_collide(self):
+        # 同一个 PR 上评论和评审各有编号，同号时各存各的（#343 第 1 条）。
+        created = '2026-12-02T12:00:00Z'
+        forged = [self.record('intruder', '2026-12-02T13:00:00Z'), self.record('owner', created)]
+        backend = d.Backend({})
+        def graphql(project, query, variables):
+            return {'repository': {'pullRequest': dict(self.node(77, total=0),
+                comments={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                          'nodes': [self.node(42, forged, '2026-12-02T13:00:00Z')]},
+                reviews={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                         'nodes': [self.node(42, total=0)]})}}
+        backend.graphql = graphql
+        edits = backend.editors(PROJECT, 2, True)
+        self.assertEqual(edits[('comment', 42)], ['intruder', 'owner'])
+        self.assertEqual(edits[('review', 42)], [])
+
+    def test_same_id_foreign_comment_rejects_despite_clean_review(self):
+        # 评论和评审同号、评论被别人改过：整单拒绝，不能被没改过的评审顶成没改过。
+        created = '2026-12-02T12:00:00Z'
+        forged = [self.record('intruder', '2026-12-02T13:00:00Z'), self.record('owner', created)]
+        backend = d.Backend({})
+        backend.content = lambda *a: {'owner': 'owner'}
+        pr = {'number': 2, 'state': 'open', 'pull_request': {'url': 'fixture'},
+              'user': {'login': 'owner'}, 'body': ''}
+        issue = {'number': 1, 'user': {'login': 'owner'},
+                 'body': '## 任务单\n类型 `pull-request` `version` 1'}
+        pr_comment = {'id': 42, 'user': {'login': 'summary'}, 'body': ''}
+        review = {'id': 42, 'state': 'COMMENTED', 'submitted_at': '2026-12-02T12:00:00Z',
+                  'user': {'login': 'owner'}, 'body': ''}
+        def api(project, path):
+            return pr if path == 'issues/2' else issue
+        def pages(project, path):
+            if path.endswith('/timeline'):
+                return [{'event': 'cross-referenced', 'source': {'issue': dict(pr,
+                    url='https://api.github.com/repos/example/project/issues/2')}}]
+            return {'issues/1/comments': [], 'issues/2/comments': [pr_comment],
+                    'pulls/2/reviews': [review]}.get(path, [])
+        def graphql(project, query, variables):
+            if 'pullRequest(' in query:
+                return {'repository': {'pullRequest': dict(self.node(77, total=0),
+                    comments={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                              'nodes': [self.node(42, forged, '2026-12-02T13:00:00Z')]},
+                    reviews={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                             'nodes': [self.node(42, total=0)]})}}
+            return {'repository': {'issue': dict(self.node(41, total=0),
+                comments={'pageInfo': {'hasNextPage': False, 'endCursor': None},
+                          'nodes': []})}}
+        backend.api = api
+        backend.pages = pages
+        backend.graphql = graphql
+        with self.assertRaisesRegex(ValueError, 'task_edited_by_other'):
+            backend.admission(self_candidate())
+
+    def test_pagination_never_rereads_a_finished_side(self):
+        # 评论 3 页、评审 2 页：读完的一侧不再入请求，另一侧继续（#343 第 2 条）。
+        def page(ids, has_next, cursor):
+            return {'pageInfo': {'hasNextPage': has_next, 'endCursor': cursor},
+                    'nodes': [self.node(i, total=0) for i in ids]}
+        comments = {None: page([301], True, 'c2'), 'c2': page([302], True, 'c3'),
+                    'c3': page([303], False, None)}
+        reviews = {None: page([501], True, 'r2'), 'r2': page([502], False, None)}
+        served = set()
+        calls = []
+        backend = d.Backend({})
+        def graphql(project, query, variables):
+            calls.append({'comments': variables.get('comments'),
+                          'reviews': variables.get('reviews') if 'reviews(' in query else 'absent'})
+            for side in ('comments', 'reviews'):
+                if side not in query:
+                    continue
+                cursor = variables.get(side)
+                if (side, cursor) in served:
+                    raise AssertionError('re-read of ' + side + ' at ' + repr(cursor))
+                served.add((side, cursor))
+            data = {'comments': comments[variables.get('comments')]}
+            if 'reviews(' in query:
+                data['reviews'] = reviews[variables.get('reviews')]
+            return {'repository': {'pullRequest': dict(self.node(77, total=0), **data)}}
+        backend.graphql = graphql
+        self.assertEqual(backend.editors(PROJECT, 2, True),
+                         {('body', 0): [], ('comment', 301): [], ('comment', 302): [],
+                          ('comment', 303): [], ('review', 501): [], ('review', 502): []})
+        self.assertEqual([c['comments'] for c in calls], [None, 'c2', 'c3'])
+        self.assertEqual([c['reviews'] for c in calls], [None, 'r2', 'absent'])
+
+    def test_stuck_pagination_cursor_fails_closed(self):
+        # 游标不前进还说有下一页：报错退出，不空转、也不当成没改过。
+        page = {'pageInfo': {'hasNextPage': True, 'endCursor': 'stuck'},
+                'nodes': [self.node(301, total=0)]}
+        calls = []
+        backend = d.Backend({})
+        def graphql(project, query, variables):
+            calls.append(variables)
+            if len(calls) > 5:
+                raise AssertionError('cursor loop')
+            return {'repository': {'issue': dict(self.node(41, total=0), comments=page)}}
+        backend.graphql = graphql
+        with self.assertRaisesRegex(ValueError, 'invalid GitHub GraphQL response'):
+            backend.editors(PROJECT, 1, False)
+        self.assertLessEqual(len(calls), 2)
 
 class Admission(unittest.TestCase):
     def plan(self, items, s=None, busy=(), stops=(), **kwargs):
