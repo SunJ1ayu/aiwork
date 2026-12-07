@@ -53,7 +53,7 @@ GitHub `main` 是 aiwork 的源码准本。改动流程见 [workflow/CLAUDE.md](
   任务统一附带当前 head 与 main 的「CI 结果」：Linux 工作流状态、离线红套件及相对 main 当前提交的红名单差异。Linux G1 直接引用关卡自己的检查；挑运行共用关卡选择器，工作流路径和事件读取项目 main 的策略。状态来自 GitHub 接口；套件名单来自 PR 可影响的日志，只能参考。查询失败或未完成会如实标明，继续派腿；本节最多 4 KiB，超长注明截断，关卡规则不变。
   review 机器人读 CI：公开仓库目前能读到；私有仓库须在 GitHub App 和本机 `apps/review.env` 的 `PERMISSIONS` 同时加入 `actions:read`（运行和日志）、`checks:read`（关卡 G1 检查）。配置示例见 `bin/gh-app-token`；取不到时如实注明并继续派腿。
   `--dry-run` 只把任务打印到标准输出，不调用模型、不发布评审、不清理过期数据；允许从开发工作树预览已合并的 PR。正式派腿仍须从干净且为最新 main 的共享检出运行。
-  任务在 diff 之后再次要求结论。完整 diff（含删除）放得下就内联。超过 `READER_INLINE_DIFF_BYTES`（200KB）时，任务只列每个文件的状态和行数，完整 diff 在快照文件 `aiwork-review.diff`。
+  任务在 diff 之后再次要求结论。评审范围见 [REVIEW-RULES 第四节第 1 条](REVIEW-RULES.md#四多条评审腿多个修改方并行)。本次范围的 diff（含删除）放得下就内联。超过 `READER_INLINE_DIFF_BYTES`（200KB）时，任务只列每个文件的状态和行数，diff 在快照文件 `aiwork-review.diff`；增量复审也写该快照文件，内容是新改部分，供只读适配器读取。
   时限、轮次和思考强度见[「本机设置」](#本机设置)。只有缺结论或输出被截断时重试一次，并在终端和发布的评审里写明。每次失败的尝试都留下，包括重试成功的那次；其他失败不重新启动评审命令。
 
 Kimi 和 Linux MiMo 的快照内有 `aiwork-git-context.txt`，含可用的 Git 历史和状态；它们没有命令工具，不能运行或声称运行测试。

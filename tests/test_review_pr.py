@@ -1119,6 +1119,39 @@ class ReviewPrTests(unittest.TestCase):
         self.assertIn('"verdict":"PASS"', body)
         self.assertIn(json.dumps(self.review.publication_metadata([0]), separators=(',', ':'))[1:-1], body)
 
+    def test_complete_review_discards_inherited_incremental_diff_path(self):
+        with patch.dict(os.environ, AIWORK_REVIEW_DIFF_FILE='inherited-wrong.diff'):
+            rc, calls, _, stderr = self.run_main_with_leg_result('gpt-5.6')
+        self.assertEqual(rc, 0, stderr)
+        self.assertNotIn('AIWORK_REVIEW_DIFF_FILE', calls['leg_env'])
+
+    def test_incremental_publication_retains_old_p1_using_full_pr_diff(self):
+        import hashlib
+        from _review_scope import Scope
+        diff = 'diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+new\n'
+        changes = [self.session.Change('M', 'a', None, 1, 1,
+                    hashlib.sha256(diff.encode()).hexdigest())]
+        scope = Scope([], '', [], previous=dict(id=42, value=dict(head_sha='e' * 40)),
+                      p1=[dict(id='P1-1', location='a:1', problem='still broken')])
+        finding = dict(severity='P1', location=dict(path='a', line_start=1, line_end=1),
+                       trigger='call', rule='rules',
+                       cause=dict(kind='new_lines', path='a', line_start=1, line_end=1))
+        report = 'Evidence\nConclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
+            dict(version=1, findings=[finding])) + '\n```'
+        with patch.object(self.review._review_scope, 'review_scope', return_value=scope), \
+                patch.object(self.review, 'filter_report', wraps=self.review.filter_report) as filtering:
+            rc, calls, stdout, stderr = self.run_main_with_leg_result(
+                'gpt-5.6', report=report, snapshot_diff=diff,
+                snapshot_changes=changes, result_verdict='BLOCK')
+        self.assertEqual(rc, 0, stderr)
+        self.assertIn('增量复审', calls['task'])
+        self.assertNotIn('+new', calls['task'])
+        self.assertEqual(calls['leg_env']['AIWORK_REVIEW_DIFF_FILE'], self.review.REVIEW_DIFF_PATH)
+        self.assertIs(filtering.call_args.args[2], diff)
+        self.assertIs(filtering.call_args.args[3], changes)
+        self.assertIn('"verdict":"BLOCK"', calls['posted_body'])
+        self.assertNotIn('已按 P2 发布', calls['posted_body'])
+
     def test_publication_retry_succeeds_without_another_model_call(self):
         for failure in ('token', 'post'):
             with self.subTest(failure=failure):
@@ -1590,6 +1623,38 @@ class ReviewPrTests(unittest.TestCase):
         self.assertNotIn('不要把', task)
         self.assertNotIn('不含', task)
         self.assertNotIn('git diff ', task)
+
+    def test_incremental_diff_payload_is_identical_to_snapshot(self):
+        from _review_scope import Scope
+        repo, git = self.git_repo()
+        (repo / 'words.txt').write_text('看完整 diff（含删除）merge base → HEAD\n')
+        git('add', '.')
+        git('commit', '-qm', 'base')
+        base = git('rev-parse', 'HEAD').stdout.strip()
+        (repo / 'words.txt').write_text('仍看完整 diff；merge base → HEAD 是原文\n')
+        git('commit', '-qam', 'change')
+        head = git('rev-parse', 'HEAD').stdout.strip()
+        files, diff, changes = self.session.collect_review_diff(repo, base, head)
+        scope = Scope(files, diff, changes, previous=dict(id=42, value=dict(head_sha=base)),
+                      p1=[dict(id='P1-1', location='words.txt:1', problem='check literal text')])
+        pr = dict(head=dict(sha=head, ref='topic'), base=dict(sha=base, ref='main'))
+        task = self.review.compose_task(repo, number=17, pr=pr, merge_base=base,
+            files=files, diff=diff, changes=changes, review_rules='rules', risks='none',
+            rules_sha=base, repository='fixture/project', scope=scope)
+        payload = task.split('```diff\n', 1)[1].split('\n```', 1)[0]
+        self.assertEqual(payload.encode(), diff.encode())
+        self.assertEqual(payload.encode(), (repo / self.review.REVIEW_DIFF_PATH).read_bytes())
+        self.assertIn('## 新改部分 diff', task)
+        self.assertNotIn('## 完整 diff', task)
+        # The same mode-specific title must also be correct when the payload is
+        # supplied only through the snapshot file, never through text rewriting.
+        with patch.object(self.review, 'READER_INLINE_DIFF_BYTES', 1):
+            task = self.review.task_text(17, pr, base, files, diff, 'rules', 'none',
+                rules_sha=base, repository='fixture/project', changes=changes,
+                diff_file=self.review.REVIEW_DIFF_PATH, scope=scope)
+        self.assertIn('## 新改部分 diff', task)
+        self.assertNotIn('## diff\n', task)
+        self.assertNotIn('完整 diff', task)
 
     def test_small_deletion_is_inlined_for_chat_and_reader(self):
         marker = 'ONLY_IN_DELETED_FILE'
@@ -2452,6 +2517,119 @@ grep -q -F -- "$3" "$clone/$4"
             calls["tree_unchanged"] = (tool / "bin" / "subcodex").read_bytes() == marker
         return rc, calls, stdout.getvalue(), stderr.getvalue(), tool_head, main_sha, reviewed_sha
 
+
+class IncrementalScopeTests(unittest.TestCase):
+    def test_main_changes_in_same_file_and_conflict_fallback(self):
+        from _review_scope import review_scope
+        module = load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', directory, *args], text=True).strip()
+            def commit(lines):
+                (repo / 'shared').write_text('\n'.join(lines) + '\n')
+                git('add', '.')
+                git('commit', '-qm', 'change')
+                return git('rev-parse', 'HEAD')
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'Test')
+            lines = [str(i) for i in range(100)]
+            base = commit(lines)
+            git('checkout', '-qb', 'topic')
+            topic = lines.copy(); topic[1] = 'old PR change'
+            old = commit(topic)
+            git('checkout', '-q', 'main')
+            main = lines.copy(); main[90] = 'main-only change'
+            new_base = commit(main)
+            git('checkout', '-q', 'topic')
+            git('merge', '-qm', 'sync', 'main')
+            merged = (repo / 'shared').read_text().splitlines(); merged[50] = 'new PR change'
+            head = commit(merged)
+            pr = dict(head=dict(sha=head), base=dict(sha=new_base))
+            files, diff, changes = module._leg_session.collect_review_diff(repo, new_base, head)
+            selection = dict(record=dict(id=42, value=dict(head_sha=old)),
+                             p1=[dict(id='P1-1', location='shared:2', problem='wrong')])
+            scope = review_scope(repo, pr, new_base, files, diff, changes, selection=selection)
+            self.assertIsNotNone(scope.previous)
+            self.assertIn('+new PR change', scope.diff)
+            self.assertNotIn('main-only change', scope.diff)
+            # Build a base which conflicts with the previous PR, then resolve it
+            # in HEAD. It is unsafe to infer which side introduced that resolution.
+            git('checkout', '-q', 'main')
+            main[1] = 'conflicting main change'
+            conflict_base = commit(main)
+            git('checkout', '-q', 'topic')
+            merged[1] = 'manual resolution'
+            resolved = commit(merged)
+            git('merge', '-s', 'ours', '-qm', 'resolved sync', 'main')
+            conflict_head = git('rev-parse', 'HEAD')
+            pr = dict(head=dict(sha=conflict_head), base=dict(sha=conflict_base))
+            files, diff, changes = module._leg_session.collect_review_diff(repo, conflict_base, conflict_head)
+            fallback = review_scope(repo, pr, conflict_base, files, diff, changes, selection=selection)
+            self.assertIsNone(fallback.previous)
+            self.assertEqual(fallback.diff, diff)
+            self.assertIn('无法可靠分开', fallback.reason)
+
+    def test_task_round_trip_and_safe_fallbacks(self):
+        from _review_scope import review_scope
+        module = load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', directory, *args], text=True).strip()
+            def commit(path, content):
+                (repo / path).write_text(content)
+                git('add', '.')
+                git('commit', '-qm', path)
+                return git('rev-parse', 'HEAD')
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'Test')
+            base = commit('base', 'base\n')
+            git('checkout', '-qb', 'topic')
+            old = commit('old-p1', 'broken\n')
+            first = dict(head=dict(sha=old, ref='topic'), base=dict(sha=base, ref='main'))
+            full_files, full_diff, full_changes = module._leg_session.collect_review_diff(repo, base, old)
+            first_scope = review_scope(repo, first, base, full_files, full_diff, full_changes,
+                                       selection={'reason': '没有更早的照单修记录'})
+            task = module.compose_task(repo, number=12, pr=first, merge_base=base,
+                files=full_files, diff=full_diff, changes=full_changes, review_rules='rules',
+                risks='none', rules_sha=base, repository='fixture/project', scope=first_scope)
+            self.assertIn('完整评审', task)
+            # Advance main independently, then merge it into this PR.
+            git('checkout', '-q', 'main')
+            new_base = commit('main-only', 'not a PR change\n')
+            git('checkout', '-q', 'topic')
+            git('merge', '-qm', 'sync main', 'main')
+            head = commit('new-change', 'new PR change\n')
+            pr = dict(head=dict(sha=head, ref='topic'), base=dict(sha=new_base, ref='main'))
+            files, diff, changes = module._leg_session.collect_review_diff(repo, new_base, head)
+            selection = dict(record=dict(id=42, value=dict(head_sha=old)),
+                             p1=[dict(id='P1-1', location='old-p1:1', problem='still broken')])
+            scope = review_scope(repo, pr, new_base, files, diff, changes, selection=selection)
+            task = module.compose_task(repo, number=12, pr=pr, merge_base=new_base,
+                files=files, diff=diff, changes=changes, review_rules='rules', risks='none',
+                rules_sha=base, repository='fixture/project', scope=scope)
+            self.assertIn('增量复审', task)
+            for value in (old, head, '#42', 'old-p1:1', 'still broken', '+new PR change'):
+                self.assertIn(value, task)
+            self.assertNotIn('+broken', task)
+            self.assertNotIn('main-only', task)
+            # The old, unfixed cause is outside the incremental view, but publication
+            # must still check it against the complete PR diff.
+            finding = dict(severity='P1', location=dict(path='old-p1', line_start=1, line_end=1),
+                           trigger='read file', rule='wrong result',
+                           cause=dict(kind='added_file', path='old-p1'))
+            report = 'Conclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
+                dict(version=1, findings=[finding])) + '\n```'
+            self.assertEqual(module.filter_report(report, 'BLOCK', diff, changes)[1], 'BLOCK')
+            self.assertEqual(module.filter_report(report, 'BLOCK', scope.diff, scope.changes)[1], 'PASS')
+            # A force-pushed-away head cannot bound an incremental review.
+            bad = dict(selection, record=dict(id=42, value=dict(head_sha='f' * 40)))
+            fallback = review_scope(repo, pr, new_base, files, diff, changes, selection=bad)
+            self.assertIsNone(fallback.previous)
+            self.assertTrue(fallback.reason)
 
 if __name__ == "__main__":
     unittest.main()

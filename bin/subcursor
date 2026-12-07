@@ -73,12 +73,19 @@ EMPTY_WORKSPACE="$(review_workspace_home cursor-workspace)" || exit 78
 mkdir -m 700 -p "$RUNTIME_HOME/.config/cursor" "$RUNTIME_HOME/.cursor"
 # Read-only tools cannot run git diff. Supply the exact snapshot delta as a
 # readable file, including untracked files, without modifying the snapshot.
-DIFF_BASE="$REVIEW_SNAPSHOT_HEAD"
-if [[ -n "${PANEL_DIFF_BASE:-}" ]]; then
-  DIFF_BASE="$(git -C "$REPO_DIR" merge-base "$PANEL_DIFF_BASE" "$REVIEW_SNAPSHOT_HEAD")" || die 'invalid PANEL_DIFF_BASE'
+if [[ -n "${AIWORK_REVIEW_DIFF_FILE:-}" ]]; then
+  [[ "$AIWORK_REVIEW_DIFF_FILE" != /* && "$AIWORK_REVIEW_DIFF_FILE" != *..* ]] || die 'invalid review diff path'
+  scoped_diff="$REPO_DIR/$AIWORK_REVIEW_DIFF_FILE"
+  [[ -f "$scoped_diff" && ! -L "$scoped_diff" ]] || die 'missing review diff file'
+  cp -- "$scoped_diff" "$EMPTY_WORKSPACE/review.diff" || die 'cannot copy review diff'
+else
+  DIFF_BASE="$REVIEW_SNAPSHOT_HEAD"
+  if [[ -n "${PANEL_DIFF_BASE:-}" ]]; then
+    DIFF_BASE="$(git -C "$REPO_DIR" merge-base "$PANEL_DIFF_BASE" "$REVIEW_SNAPSHOT_HEAD")" || die 'invalid PANEL_DIFF_BASE'
+  fi
+  git -C "$REPO_DIR" diff --no-ext-diff --no-textconv "$DIFF_BASE" "$REVIEW_SNAPSHOT_TREE" -- \
+    > "$EMPTY_WORKSPACE/review.diff" || die 'cannot prepare review diff'
 fi
-git -C "$REPO_DIR" diff --no-ext-diff --no-textconv "$DIFF_BASE" "$REVIEW_SNAPSHOT_TREE" -- \
-  > "$EMPTY_WORKSPACE/review.diff" || die 'cannot prepare review diff'
 # Use the CLI's explicit session-token path: file login requires a refresh token.
 # Never give this disposable process the owner's refresh token.
 AUTH_ENV=()

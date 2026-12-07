@@ -1,4 +1,4 @@
-"""Check findings against the exact diff handed to the review leg."""
+"""Check causes against the complete PR diff, including during incremental review."""
 import hashlib
 import copy
 import json
