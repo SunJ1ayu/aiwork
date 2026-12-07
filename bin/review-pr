@@ -1052,7 +1052,7 @@ def main() -> int:
                 note_availability(result, attempt_directory)
                 model = publishable_model(result)
                 report = _leg_session.review_report(report_path)
-                report, publication_verdict = filter_report(report, result["verdict"], diff)
+                report, publication_verdict = filter_report(report, result["verdict"], diff, changes)
                 identity = leg_identity(selected_leg, model)
                 if identity is None or identity[0] != family or not model.startswith(identity[1]):
                     raise ReviewError("review leg model does not match selected family")

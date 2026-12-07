@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import os
+import hashlib
 import array
 import fcntl
 import json
@@ -83,6 +84,8 @@ class Change(NamedTuple):
     old_path: str | None
     added: int | None
     removed: int | None
+    diff_sha256: str | None = None
+    copied_lines: int | None = None
 
 
 def check_leg_platform(name: str, bin_dir: Path) -> None:
@@ -227,6 +230,18 @@ def _parse_numstat(blob: bytes) -> list[tuple[int | None, int | None, str, str |
     return rows
 
 
+def diff_sections(diff: str) -> list[str]:
+    """Segment only: file identities and ordering come from Git's -z records."""
+    starts = [m.start() for m in re.finditer(r'^diff --git ', diff, re.M)]
+    if not starts:
+        if diff.strip():
+            raise ReviewError('diff has no file sections')
+        return []
+    if diff[:starts[0]].strip():
+        raise ReviewError('unexpected diff preamble')
+    return [diff[start:end] for start, end in zip(starts, starts[1:] + [len(diff)])]
+
+
 def collect_review_diff(repo: Path, merge_base: str, head: str
                         ) -> tuple[list[str], str, list[Change]]:
     """Changed paths, the complete diff, and one status row per path from git -z.
@@ -234,8 +249,12 @@ def collect_review_diff(repo: Path, merge_base: str, head: str
     name-status and numstat are the same diff. A rename keeps both paths. Nothing parses a diff header.
     """
     spec = ["--find-renames", merge_base, head]
-    status_rows = _parse_name_status(_git_bytes(repo, "diff", "--name-status", "-z", *spec))
-    stat_rows = _parse_numstat(_git_bytes(repo, "diff", "--numstat", "-z", *spec))
+    display = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-relative",
+               "--src-prefix=a/", "--dst-prefix=b/", "--line-prefix=",
+               "--diff-algorithm=myers", "--inter-hunk-context=0", "--submodule=short",
+               "--output-indicator-new=+", "--output-indicator-old=-", "--output-indicator-context= "]
+    status_rows = _parse_name_status(_git_bytes(repo, "diff", *display, "--name-status", "-z", *spec))
+    stat_rows = _parse_numstat(_git_bytes(repo, "diff", *display, "--numstat", "-z", *spec))
     if len(status_rows) != len(stat_rows):
         raise ReviewError("git name-status and numstat disagree")
     changes: list[Change] = []
@@ -247,7 +266,18 @@ def collect_review_diff(repo: Path, merge_base: str, head: str
             raise ReviewError("git name-status and numstat disagree")
         changes.append(Change(letter, path, old, added, removed))
         files.append(path)
-    diff = run(["git", "-C", str(repo), "diff", "--binary", "--no-ext-diff", *spec])
+    diff = run(["git", "-c", "diff.suppressBlankEmpty=false", "-C", str(repo), "diff", *display, "--unified=3", "--binary", *spec])
+    sections = diff_sections(diff)
+    if len(sections) != len(changes):
+        raise ReviewError("git diff sections and change records disagree")
+    for index, (change, section) in enumerate(zip(changes, sections)):
+        copied_lines = None
+        if change.status == 'C' and change.added is not None:
+            blob = _git_bytes(repo, 'show', f'{head}:{change.path}')
+            copied_lines = blob.count(b'\n') + int(bool(blob) and not blob.endswith(b'\n'))
+        changes[index] = change._replace(
+            diff_sha256=hashlib.sha256(section.encode('utf-8')).hexdigest(),
+            copied_lines=copied_lines)
     return files, diff, changes
 
 

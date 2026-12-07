@@ -23,6 +23,7 @@ LOCATION = dict(path='仓库相对路径', line_start='正整数起始行号', l
 CAUSES = {
     'new_lines': ('新增或修改行，使用新文件行号', LOCATION),
     'old_lines': ('删除行或删除块，使用旧文件行号', LOCATION),
+    'modified_file': ('本单改了这个已有文件，仅限本次 diff 没有文字行号（二进制内容或只改权限）；普通文本须写行号', dict(path=LOCATION['path'])),
     'added_file': ('本单新增文件', dict(path=LOCATION['path'])),
     'deleted_file': ('本单删除文件', dict(path=LOCATION['path'])),
     'renamed_file': ('本单改名文件，path 为新路径', dict(path=LOCATION['path'], old_path='旧仓库相对路径')),

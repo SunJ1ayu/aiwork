@@ -12,6 +12,7 @@ import sys
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'bin'))
 from _review_publication_filter import filter_report
+from _leg_session import collect_review_diff
 
 
 class PublicationFilterTests(unittest.TestCase):
@@ -35,7 +36,8 @@ class PublicationFilterTests(unittest.TestCase):
             git('mv', 'old name', 'new name')
             git('mv', '旧名', '新名')
             git('add', '.')
-            diff = git('diff', '--cached', '--binary', '--find-renames')
+            git('commit', '-qm', 'change')
+            _, diff, changes = collect_review_diff(root, 'HEAD~', 'HEAD')
             cases = [
                 (dict(kind='new_lines', path='a.py', line_start=2, line_end=2), True),
                 (dict(kind='old_lines', path='a.py', line_start=2, line_end=2), True),
@@ -54,7 +56,7 @@ class PublicationFilterTests(unittest.TestCase):
                                    trigger='调用', rule='规则')
                     report = 'Conclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
                         dict(version=1, findings=[finding])) + '\n```'
-                    body, verdict = filter_report(report, 'BLOCK', diff)
+                    body, verdict = filter_report(report, 'BLOCK', diff, changes)
                     self.assertEqual(verdict, 'BLOCK' if retained else 'PASS')
                     self.assertEqual('已按 P2 发布' in body, not retained)
             valid = dict(severity='P1', cause=cases[0][0],
@@ -63,7 +65,7 @@ class PublicationFilterTests(unittest.TestCase):
             missing.pop('cause')
             report = 'Conclusion: BLOCK\n```aiwork-findings\n' + json.dumps(
                 dict(version=1,findings=[valid,missing])) + '\n```'
-            self.assertEqual(filter_report(report, 'BLOCK', diff)[1], 'BLOCK')
+            self.assertEqual(filter_report(report, 'BLOCK', diff, changes)[1], 'BLOCK')
 
     def test_missing_cause_downgrades_and_changes_block_to_pass(self):
         finding = dict(severity='P1', location=dict(path='a.py', line_start=1, line_end=1),

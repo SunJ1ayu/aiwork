@@ -518,7 +518,15 @@ export function decide(facts, policy) {
   const directReasons = [];
   // Publication filtering preserves PASS coverage; only automatic merging
   // waits for the summary's independent classification.
-  if (onHead.some((r) => String(r.body ?? "").includes("## 未指明本单起因、已按 P2 发布"))) {
+  if (onHead.some((r) => fencedBlocks(r.body ?? "", "aiwork-publication-filter").some((block) => {
+    try {
+      if (!block.valid) return false;
+      const value = JSON.parse(block.json);
+      return value?.version === 1 && Array.isArray(value.downgraded)
+        && value.downgraded.length > 0
+        && value.downgraded.every((index) => Number.isSafeInteger(index) && index >= 0);
+    } catch { return false; }
+  }))) {
     directReasons.push("发布前有 P1 按 P2 发布，等待汇总核实");
   }
   if (policy.review_dispatch) {

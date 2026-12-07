@@ -1312,7 +1312,7 @@ test('修改唯一机器人定义时发布改级守卫同步识别新账号', as
   const {decide: changedDecide} = await import('data:text/javascript;base64,' + Buffer.from(mutated).toString('base64'));
   const reviews = twoFamilies();
   reviews[0].login = 'replacement-review[bot]';
-  reviews[0].body += '\n## 未指明本单起因、已按 P2 发布\n';
+  reviews[0].body += '\n```aiwork-publication-filter\n{"version":1,"downgraded":[0]}\n```\n';
   const result = changedDecide(facts({reviews}), downgradePolicy);
   assert.equal(result.conclusion, 'success', result.summary);
   assert.equal(result.direct_merge.ok, false, result.summary);
@@ -1334,12 +1334,14 @@ with tempfile.TemporaryDirectory() as directory:
  for name in ['my file.py','quote" file.py','tab\\t file.py']:
   (root/name).write_text('context\\nnew\\n')
  git('add','.')
- diff=git('diff','--cached','--binary','--find-renames')
+ git('commit','-qm','change')
+ from _leg_session import collect_review_diff
+ _,diff,changes=collect_review_diff(root,'HEAD~','HEAD')
  for name in ['my file.py','quote" file.py','tab\\t file.py']:
   f=dict(severity='P1',location=dict(path=name,line_start=2,line_end=2),trigger='t',rule='r',cause=dict(kind='new_lines',path=name,line_start=2,line_end=2))
   # Tabs are forbidden by neither the location contract nor Git quoting.
   r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
-  assert filter_report(r,'BLOCK',diff)[1]=='BLOCK', name
+  assert filter_report(r,'BLOCK',diff,changes)[1]=='BLOCK', name
 f.pop('cause')
 prose='内联提及 \x60\x60\x60aiwork-findings 后还有完整分析和证据'
 r=prose+'\\nConclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
@@ -1362,4 +1364,64 @@ body,verdict=filter_report(r,'BLOCK','')
 assert prose in body,body
 assert verdict=='PASS'
 `], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('权威Git清单驱动发布核对并覆盖无行号起因与复制参数变更', async () => {
+  const {execFileSync} = await import('node:child_process');
+  execFileSync('python3', ['-c', `import sys,json,tempfile,subprocess,types
+from pathlib import Path
+sys.path.insert(0,'bin')
+import _leg_session as session
+from _review_publication_filter import filter_report
+with tempfile.TemporaryDirectory() as directory:
+ root=Path(directory)
+ def git(*args): return subprocess.check_output(['git','-C',directory,*args],text=True)
+ git('init','-q');git('config','user.name','Test');git('config','user.email','test@example.invalid')
+ names=['my file.py','引号"路径.py','a/x.py','b/y.py']
+ for name in names+['rename-old','source.py','mode']:
+  (root/name).parent.mkdir(parents=True,exist_ok=True);(root/name).write_text(name+'\\nold\\n')
+ (root/'binary').write_bytes(b'\\0old')
+ git('add','.');git('commit','-qm','base');base=git('rev-parse','HEAD').strip()
+ for name in names:(root/name).write_text(name+'\\nnew\\n')
+ (root/'source.py').write_text('source.py\\nold\\nextra\\n')
+ (root/'copied.py').write_text('source.py\\nold\\n')
+ (root/'binary').write_bytes(b'\\0new');(root/'mode').chmod(0o755)
+ git('mv','rename-old','rename-new');git('add','.');git('commit','-qm','change')
+ git('config','diff.noprefix','true');git('config','core.quotePath','false')
+ source=Path('bin/_leg_session.py').read_text()
+ assert 'spec = ["--find-renames", merge_base, head]' in source
+ changed=types.ModuleType('session_copy_test');changed.__file__=str(Path('bin/_leg_session.py').resolve());sys.modules[changed.__name__]=changed
+ exec(compile(source.replace('spec = ["--find-renames", merge_base, head]', 'spec = ["--find-renames", "--find-copies", merge_base, head]'),changed.__file__,'exec'),changed.__dict__)
+ files,diff,changes=changed.collect_review_diff(root,base,'HEAD')
+ assert any(c.status=='C' and c.path=='copied.py' for c in changes),changes
+ def check(cause,expected='BLOCK',text=diff,rows=changes):
+  f=dict(severity='P1',location=dict(path='mode',line_start=1,line_end=1),trigger='t',rule='r',cause=cause)
+  r='Conclusion: BLOCK\\n\x60\x60\x60aiwork-findings\\n'+json.dumps(dict(version=1,findings=[f]))+'\\n\x60\x60\x60'
+  body,verdict=filter_report(r,'BLOCK',text,rows)
+  assert verdict==expected,(cause,verdict,body)
+  return body
+ for name in names:check(dict(kind='new_lines',path=name,line_start=2,line_end=2))
+ check(dict(kind='renamed_file',path='rename-new',old_path='rename-old'))
+ check(dict(kind='added_file',path='copied.py'))
+ check(dict(kind='new_lines',path='copied.py',line_start=1,line_end=1))
+ for name in ['binary','mode']:check(dict(kind='modified_file',path=name))
+ check(dict(kind='modified_file',path='missing'),'PASS')
+ check(dict(kind='modified_file',path='my file.py'),'PASS')
+ check(dict(kind='new_lines',path='my file.py',line_start=1,line_end=1),'PASS')
+ body=check(dict(kind='modified_file',path='mode'),text=diff+'\\ndiff --git unexpected\\n')
+ assert '清单读不出，没核对' in body
+`], {cwd:new URL('..',import.meta.url),encoding:'utf8'});
+});
+
+test('引用发布改级标题或标记不阻止普通PR直接合并', () => {
+  for (const quote of [
+    '引用：## 未指明本单起因、已按 P2 发布',
+    '> ## 未指明本单起因、已按 P2 发布',
+    '> ```aiwork-publication-filter\n> {"version":1,"downgraded":[0]}\n> ```',
+    '````text\n```aiwork-publication-filter\n{"version":1,"downgraded":[0]}\n```\n````',
+  ]) {
+    const reviews = twoFamilies();
+    reviews[0].body += '\n' + quote;
+    assert.equal(decide(facts({reviews}), downgradePolicy).direct_merge.ok, true, quote);
+  }
 });
