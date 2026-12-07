@@ -366,3 +366,31 @@ test("增量复审直接复用关卡记录口径，只取最新照单修的 P1 �
   const duplicate = { ...valid, id: 40, submitted_at: "2026-11-02T00:00:00Z" };
   assert.equal(selectPreviousReview([duplicate, newer, valid], rounds, HEAD).record.id, 30);
 });
+
+test('复审清单与 summary skill 格式契约一致，错格式不能缩小范围', async () => {
+  const { selectPreviousReview } = await import('../bin/_review_scope.mjs');
+  const schema = JSON.parse(/```aiwork-summary-p1-schema\n([\s\S]*?)\n```/.exec(
+    read('../workflow/skills/summary/SKILL.md'))[1]);
+  const item = Object.fromEntries(schema.properties.p1.items.required.map(key => [key, 'example']));
+  const value = { p1: [item] };
+  const select = (v, wrap = text => text) => selectPreviousReview([
+    summary(record(OLD, '照单修', true, wrap('```' + schema.title + '\n' + JSON.stringify(v) + '\n```'))),
+  ], rounds, HEAD);
+  assert.deepEqual(select(value).p1, value.p1);
+  for (const key of schema.required) {
+    const bad = { ...value }; delete bad[key];
+    assert.ok(select(bad).reason);
+  }
+  for (const key of schema.properties.p1.items.required) {
+    for (const change of [v => { delete v[key]; }, v => { v[key] = ''; }, v => { v[key] = 3; }]) {
+      const bad = { ...item }; change(bad);
+      assert.ok(select({ p1: [bad] }).reason);
+    }
+  }
+  for (const bad of [{ p1: [] }, { p1: [item, item] }, { ...value, other: true },
+    { p1: [{ ...item, other: 'x' }] }]) assert.ok(select(bad).reason);
+  for (const wrap of [s => s + '\n' + s, s => s.split('\n').map(l => '> ' + l).join('\n'),
+    s => '````markdown\n' + s + '\n````', s => s.replaceAll('```', '~~~')]) {
+    assert.ok(select(value, wrap).reason);
+  }
+});

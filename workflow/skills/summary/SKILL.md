@@ -85,6 +85,33 @@ description: 一轮评审跑完以后，汇总各家结论、核实、定级，�
 
 完整修改单是记录围栏结束后的全部 Markdown，直接写标题、换行、列表和代码块，不放进 JSON 字符串，也不另抄一份；机器读取这段原文。`next_step` 为「照单修」时，这段正文必须非空。没有修改单时围栏后留空；核实证据、结论、表格等都放在记录围栏前。
 
+「照单修」的完整修改单内必须另放恰好一个顶层 `aiwork-summary-p1` 围栏，起止格式与上方记录围栏相同；里面只列本次汇总核实后的**全部 P1**，不得放各腿报告或 P2/P3。去重后每条 P1 在此出现一次，`id` 是本次汇总内唯一的问题编号，`location` 写仓库相对文件和行号，`problem` 写触发、实际与预期表现以及可核对的复现。原始报告的来源与核实证据留在汇总正文。机器从关卡选定的同一条未改写「照单修」记录的修改单中取该清单；旧记录没有清单或格式不符时退回全审，不从自由文字猜补。此附属清单不改变 `aiwork-summary` 元数据、计数或关卡判定；因为它属于完整修改单，现有同类记录冲突核对也覆盖它。
+
+```aiwork-summary-p1-schema
+{
+  "title": "aiwork-summary-p1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["p1"],
+  "properties": {
+    "p1": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "location", "problem"],
+        "properties": {
+          "id": {"type": "string", "pattern": "\\S"},
+          "location": {"type": "string", "pattern": "\\S"},
+          "problem": {"type": "string", "pattern": "\\S"}
+        }
+      }
+    }
+  }
+}
+```
+
+同一清单内 `id` 不得重复。该围栏只是复审核对输入，不能直接授权合并；评审范围见 REVIEW-RULES 第四节第 1 条。
+
 ```aiwork-summary-schema
 {
   "title": "aiwork-summary",
@@ -146,6 +173,10 @@ description: 一轮评审跑完以后，汇总各家结论、核实、定级，�
 {"head_sha":"0000000000000000000000000000000000000000","next_step":"照单修","has_p1":true}
 ```
 ## 修改单
+
+```aiwork-summary-p1
+{"p1":[{"id":"P1-1","location":"src/example.py:12","problem":"调用示例入口时得到错误结果；应返回规定值。复现与核实见本次汇总。"}]}
+```
 
 按业主本次例外决定修复已核实的问题，列出决定出处与完整修改要求。
 ````

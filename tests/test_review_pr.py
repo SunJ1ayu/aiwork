@@ -2454,6 +2454,58 @@ grep -q -F -- "$3" "$clone/$4"
 
 
 class IncrementalScopeTests(unittest.TestCase):
+    def test_main_changes_in_same_file_and_conflict_fallback(self):
+        from _review_scope import review_scope
+        module = load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git', '-C', directory, *args], text=True).strip()
+            def commit(lines):
+                (repo / 'shared').write_text('\n'.join(lines) + '\n')
+                git('add', '.')
+                git('commit', '-qm', 'change')
+                return git('rev-parse', 'HEAD')
+            git('init', '-q', '-b', 'main')
+            git('config', 'user.email', 'test@example.invalid')
+            git('config', 'user.name', 'Test')
+            lines = [str(i) for i in range(100)]
+            base = commit(lines)
+            git('checkout', '-qb', 'topic')
+            topic = lines.copy(); topic[1] = 'old PR change'
+            old = commit(topic)
+            git('checkout', '-q', 'main')
+            main = lines.copy(); main[90] = 'main-only change'
+            new_base = commit(main)
+            git('checkout', '-q', 'topic')
+            git('merge', '-qm', 'sync', 'main')
+            merged = (repo / 'shared').read_text().splitlines(); merged[50] = 'new PR change'
+            head = commit(merged)
+            pr = dict(head=dict(sha=head), base=dict(sha=new_base))
+            files, diff, changes = module._leg_session.collect_review_diff(repo, new_base, head)
+            selection = dict(record=dict(id=42, value=dict(head_sha=old)),
+                             p1=[dict(id='P1-1', location='shared:2', problem='wrong')])
+            scope = review_scope(repo, pr, new_base, files, diff, changes, selection=selection)
+            self.assertIsNotNone(scope.previous)
+            self.assertIn('+new PR change', scope.diff)
+            self.assertNotIn('main-only change', scope.diff)
+            # Build a base which conflicts with the previous PR, then resolve it
+            # in HEAD. It is unsafe to infer which side introduced that resolution.
+            git('checkout', '-q', 'main')
+            main[1] = 'conflicting main change'
+            conflict_base = commit(main)
+            git('checkout', '-q', 'topic')
+            merged[1] = 'manual resolution'
+            resolved = commit(merged)
+            git('merge', '-s', 'ours', '-qm', 'resolved sync', 'main')
+            conflict_head = git('rev-parse', 'HEAD')
+            pr = dict(head=dict(sha=conflict_head), base=dict(sha=conflict_base))
+            files, diff, changes = module._leg_session.collect_review_diff(repo, conflict_base, conflict_head)
+            fallback = review_scope(repo, pr, conflict_base, files, diff, changes, selection=selection)
+            self.assertIsNone(fallback.previous)
+            self.assertEqual(fallback.diff, diff)
+            self.assertIn('无法可靠分开', fallback.reason)
+
     def test_task_round_trip_and_safe_fallbacks(self):
         from _review_scope import review_scope
         module = load_script()

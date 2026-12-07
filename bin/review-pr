@@ -25,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _family_availability
 import _leg_session
 import _review_ci
+import _review_scope
 from _review_dispatch import DispatchStopped, StopReason, dispatch
 from _review_result import ADAPTER_IDENTITIES, leg_identity, sha256_bytes
 from _review_findings import archive_findings, report_requirement
@@ -316,23 +317,39 @@ def _change_line(change: Change) -> str:
 
 def compose_task(repo: Path, *, number: int, pr: dict, merge_base: str,
                  files: list[str], diff: str, changes: list[Change], review_rules: str,
-                 risks: str, rules_sha: str, repository: str, ci: str | None = None) -> str:
+                 risks: str, rules_sha: str, repository: str, ci: str | None = None,
+                 scope: _review_scope.Scope | None = None) -> str:
+    if scope is not None:
+        files, diff, changes = scope.files, scope.diff, scope.changes
     diff_file = None
-    if len(diff.encode("utf-8")) > READER_INLINE_DIFF_BYTES:
+    if len(diff.encode("utf-8")) > READER_INLINE_DIFF_BYTES or (scope and scope.previous):
         diff_file = place_review_diff(repo, diff)
     return task_text(number, pr, merge_base, files, diff, review_rules, risks,
                      rules_sha=rules_sha, repository=repository, changes=changes,
-                     diff_file=diff_file, ci=ci)
+                     diff_file=diff_file, ci=ci, scope=scope)
 
 
 def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: str,
               review_rules: str, risks: str, *, rules_sha: str, repository: str,
               changes: list[Change] | None = None, diff_file: str | None = None,
-              ci: str | None = None) -> str:
+              ci: str | None = None, scope: _review_scope.Scope | None = None) -> str:
     rules_repository, rules_path = REVIEW_RULES_SOURCE
     inline_bytes = len(diff.encode("utf-8"))
     omit_inline = inline_bytes > READER_INLINE_DIFF_BYTES
     head = pr["head"]["sha"]
+    incremental = scope is not None and scope.previous is not None
+    title = '增量复审' if incremental else '当前 HEAD 的完整评审'
+    instruction = ('只审上一轮 P1 是否修好，以及下列新改部分；不要重新全审或读取别的腿的报告。'
+                   'P1 起因仍按本 PR 全部改动填写，旧 P1 的起因不必在新改部分中。'
+                   if incremental else '请独立审查这次 PR 的完整改动，亲自检查涉及的文件及调用方、测试和系统约束。')
+    scope_section = ''
+    if incremental:
+        scope_section = (f"上一轮 head: {scope.previous['value']['head_sha']}\n"
+                         f"上一轮汇总评审: #{scope.previous['id']}\n\n"
+                         '## 上一轮汇总的 P1 清单\n'
+                         + json.dumps(scope.p1, ensure_ascii=False, indent=2) + '\n\n')
+    elif scope is not None:
+        scope_section = '本轮全审原因：' + scope.reason + '\n\n'
     if omit_inline:
         if not diff_file:
             raise ReviewError("over-limit reader task has no snapshot diff file")
@@ -351,19 +368,23 @@ def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: st
         file_list = "## 改动文件\n" + ("".join(_change_line(change) for change in changes)
             if changes is not None else "".join(f"- {json.dumps(name, ensure_ascii=False)}\n" for name in files))
         diff_section = ""
+    if incremental:
+        diff_section = diff_section.replace('完整 diff', '新改部分 diff').replace('merge base → HEAD', '上一轮 head → HEAD（已排除 main 的改动）')
+        if not diff_section:
+            diff_section = '## 新改部分 diff\n没有新改部分；仍须核对上一轮 P1。\n\n'
     return (
-        f"# {repository} PR #{number} · 当前 HEAD 的完整评审\n\n"
+        f"# {repository} PR #{number} · {title}\n\n"
         f"HEAD: {head} ({pr['head']['ref']})\n"
         f"Base: {pr['base']['sha']} ({pr['base']['ref']})\n"
         f"Merge base: {merge_base}\n\n"
-        "请独立审查这次 PR 的完整改动，亲自检查涉及的文件及调用方、测试和系统约束。"
-        "只凭亲自读到、跑到的证据下结论；没跑过的检查不许写成跑过。"
+        + scope_section + instruction
+        + "只凭亲自读到、跑到的证据下结论；没跑过的检查不许写成跑过。"
         "不许修改源文件、push、merge、装依赖、联网查资料、派子 agent。"
         "上下文不够就指出缺口并给 NEEDS_MORE_INFO。\n\n"
         "每条发现写严重程度、file:line 证据、触发条件及影响；列出实际检查过的文件。"
         "文件证据用仓库相对路径，不要用临时目录的绝对路径或指向临时目录的链接。"
         + report_requirement(CONCLUSION_REQUIREMENT) + "\n"
-        f"## {rules_repository} main 的 {rules_path}（原文，现行评审口径）\n\n"
+        + f"## {rules_repository} main 的 {rules_path}（原文，现行评审口径）\n\n"
         f"规则来源提交: {rules_sha}\n\n" + review_rules
         + "\n\n## 项目 main 的 .aiwork/accepted-risks.md（原文；不存在时为无）\n\n" + risks
         + "\n\n"
@@ -382,7 +403,7 @@ def rebuild_retry_view(
     directory: Path, *, token: str, pr: dict, repository: str,
     merge_base: str, files: list[str], diff: str, changes: list[Change],
     task_bytes: bytes, number: int, review_rules: str, risks: str,
-    rules_sha: str, ci: str | None,
+    rules_sha: str, ci: str | None, scope: _review_scope.Scope | None = None,
 ) -> tuple[Path, Path, Path]:
     """New snapshot and task for a retry, checked against the values saved before the leg ran.
 
@@ -401,18 +422,25 @@ def rebuild_retry_view(
     if mismatched:
         raise ReviewError(
             "rebuilt snapshot does not match the first attempt (" + ", ".join(mismatched) + ")")
+    if scope is not None:
+        selection = (dict(record=scope.previous, p1=scope.p1) if scope.previous
+                     else dict(reason=scope.reason))
+        rebuilt = _review_scope.review_scope(repo, pr, merge_base, files, diff, changes, selection=selection)
+        if rebuilt != scope:
+            raise ReviewError('rebuilt incremental scope does not match the first attempt')
     task = attempt_directory / "task.md"
     task.write_text(compose_task(
         repo, number=number, pr=pr, merge_base=merge_base, files=files, diff=diff,
         changes=changes, review_rules=review_rules, risks=risks, rules_sha=rules_sha,
-        repository=repository, ci=ci), encoding="utf-8")
+        repository=repository, ci=ci, scope=scope), encoding="utf-8")
     if task.read_bytes() != task_bytes:
         raise ReviewError("rebuilt task does not match the first attempt")
-    if len(diff.encode("utf-8")) > READER_INLINE_DIFF_BYTES:
+    reader_diff = scope.diff if scope else diff
+    if len(reader_diff.encode("utf-8")) > READER_INLINE_DIFF_BYTES or (scope and scope.previous):
         placed = repo / REVIEW_DIFF_PATH
         if not placed.is_file() or placed.is_symlink():
             raise ReviewError("rebuilt snapshot is missing the diff file")
-        if placed.read_bytes() != diff.encode("utf-8"):
+        if placed.read_bytes() != reader_diff.encode("utf-8"):
             raise ReviewError("rebuilt snapshot diff file does not match the first attempt")
     return task, repo, attempt_directory
 
@@ -989,8 +1017,10 @@ def main() -> int:
                     target_main = _leg_session.run(["git", "-C", str(repo), "rev-parse", "refs/aiwork/main"]).strip()
                 except ReviewError:
                     target_main = None
+                target_policy = None
                 try:
                     ci_policy = json.loads(main_document(repo, ".aiwork/policy.json", required=False))
+                    target_policy = ci_policy if isinstance(ci_policy, dict) else None
                     ci = ci_policy.get("ci") if isinstance(ci_policy, dict) else None
                     if (not isinstance(ci, dict) or not all(isinstance(value, str) and value for value in (
                             ci.get("workflow_path"), ci.get("event"), ci_policy.get("check_name")))
@@ -1002,13 +1032,16 @@ def main() -> int:
                     lambda endpoint, **kwargs: github(token, endpoint, **kwargs),
                     repository=repository, head=pr["head"]["sha"], main=target_main,
                     number=args.pr, policy=ci_policy)
+                selection = _review_scope.previous_review(
+                    token, repository, args.pr, (target_policy or {}).get('modification_rounds'), pr['head']['sha'])
+                scope = _review_scope.review_scope(repo, pr, merge_base, files, diff, changes, selection=selection)
                 task = directory / "task.md"
 
                 def write_task() -> None:
                     task.write_text(compose_task(
                         repo, number=args.pr, pr=pr, merge_base=merge_base,
                         files=files, diff=diff, changes=changes, review_rules=review_rules,
-                        risks=risks, rules_sha=rules_sha, repository=repository, ci=ci), encoding="utf-8")
+                        risks=risks, rules_sha=rules_sha, repository=repository, ci=ci, scope=scope), encoding="utf-8")
 
                 write_task()
                 if args.dry_run:
@@ -1021,6 +1054,8 @@ def main() -> int:
                     env.pop(key, None)
                 env.update(AIWORK_REVIEW_RESULT_BIN=str(BIN / "_review_result.py"),
                            PANEL_DIFF_BASE=merge_base, AIWORK_REVIEW_PR="1")
+                if scope.previous:
+                    env['AIWORK_REVIEW_DIFF_FILE'] = REVIEW_DIFF_PATH
                 env = _leg_session.reader_environment(selected_leg, env)
                 if frozen_model is not None:
                     env["CURSOR_MODEL"] = frozen_model
@@ -1039,7 +1074,7 @@ def main() -> int:
                                 directory, token=token, pr=pr, repository=repository,
                                 merge_base=merge_base, files=files, diff=diff, changes=changes,
                                 task_bytes=task_bytes, number=args.pr, review_rules=review_rules,
-                                risks=risks, rules_sha=rules_sha, ci=ci)
+                                risks=risks, rules_sha=rules_sha, ci=ci, scope=scope)
                         except (ReviewError, OSError) as exc:
                             raise ReviewError(
                                 f"retry refused after {result['failure_kind']}: {exc}") from exc
