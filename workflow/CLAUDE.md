@@ -16,7 +16,7 @@
 
 跨任务的组合、记录与续接见[多步任务计划](https://github.com/SunJ1ayu/aiwork/blob/main/workflow/task-plans.md)。
 
-所有项目都不得放任何密钥和私人信息。密钥只保存在项目外的本机设置目录（aiwork 使用 `~/.config/aiwork/`），项目通过统一入口读取。带私人内容的推送由系统检查拒绝（入口是 `bin/gh-app-token` 换出写令牌前跑的 `bin/privacy-check --unpublished`，`--no-verify` 跳过钩子也躲不开它）；误报就改本机私人词表或测试夹具。
+所有项目都不得放任何密钥和私人信息。密钥只保存在项目外的本机设置目录（aiwork 使用 `~/.config/aiwork/`），项目通过统一入口读取。含私人内容的推送由系统检查拒绝，入口及部署边界见 [受控推送](https://github.com/SunJ1ayu/aiwork/blob/main/docs/guarded-push.md)；误报由本机操作员核对词表或测试夹具。
 
 ### PR 型任务的走法
 
@@ -85,27 +85,21 @@ review-pr PR --repo owner/name --leg LEG --retry-publish RUN_ID
 
 ## 机器人推送与开 PR
 
-执行方推送和开 PR 只用构建机器人身份，令牌只从仓库的 `bin/gh-app-token` 换，不用个人账号。换出能写仓库内容的令牌前，系统先查没推上去的改动（`bin/privacy-check --unpublished`）：带私人内容、或本机词表缺失/读不到就拒绝换令牌（只报分类和 `文件:行`，不回显原文），先修内容或补词表再推。
+执行方推送和开 PR 只用构建机器人身份。内容推送使用 [受控推送入口](https://github.com/SunJ1ayu/aiwork/blob/main/docs/guarded-push.md)，由独立发布方检查固定提交并完成推送；执行方仅使用客户端及协作令牌。部署要求、设置定义及真单验收只在该入口说明。
 
 家族派活的启动入口按 [派活宿主运行手册](https://github.com/SunJ1ayu/aiwork/blob/main/docs/mac-host.md#安装与本机设置) 设置 `AIWORK_BUILDER_FAMILY`。推送和开 PR 都从这个入口继承家族，核对推送者和 PR 作者对应项目策略登记的账号。评审派发的家族由程序按推送记录认定，不从执行方自报。
 
 防的是 PR #44 首次推送把令牌放进命令行参数，进程列表能看到；来历见 [#43](https://github.com/SunJ1ayu/aiwork/issues/43)。
 
-新机器先按 README「本机设置」安装 App 配置和程序，确认 `gh-app-token` 在 PATH 中。在目标仓库的共享检出执行下面的配置（工作树继承它），示例目标是 aiwork；其他仓库须替换本节所有命令中的仓库名（包括助手、授权核对、取令牌和开 PR）及远端，并核对角色配置允许该仓库。只配置本仓库，不修改全局凭证设置。
+本机操作员按受控推送部署说明安装实际执行副本，将客户端的 `bin/` 加入执行方 PATH，配置 `push-client.json`，并在目标仓库设置拉取和推送地址。工作树继承仓库设置；不修改全局凭证设置。下面的 `ROUTE` 换成本机登记的路由名：
 
 ```bash
 git remote get-url origin
+git remote set-url --push origin aiwork::ROUTE
 git remote get-url --push --all origin
-git config --local --unset-all credential.https://github.com.helper
-git config --local --replace-all credential.helper ''
-git config --local --replace-all credential.https://github.com.helper ''
-git config --local --add credential.https://github.com.helper \
-  '!f() { test "$1" = get || exit 0; token=$(gh-app-token build --repo SunJ1ayu/aiwork) || exit; test -n "$token" || exit 1; printf "username=x-access-token\npassword=%s\n" "$token"; }; f'
-git config --show-origin --get-regexp '^credential\..*helper$'
-gh-app-token build --repo SunJ1ayu/aiwork --grant
 ```
 
-拉取地址及所有推送地址都须为目标仓库的 `https://github.com/owner/repo.git`。此助手仅在本仓库通过 HTTPS 访问 `github.com` 时生效，不用于 SSH 或其他主机；空项清除继承的助手列表，后面的助手只处理 Git 的 `get` 请求，不存储令牌。换取失败或空值会拒绝返回凭证。令牌经助手标准输出交给 Git，不经过参数。不要直接运行并打印 `git credential fill`；上面的 `--grant` 只显示实际授权范围，不证明推送身份。助手缺失、身份或目标仓库不对时，停下报告，不临时拼认证参数或改用个人登录。
+拉取地址须为目标仓库的 HTTPS 地址，推送地址须只有已部署的受控路由。客户端不保存内容写入令牌；操作员按部署说明核对既有凭证设置和实际启动入口。入口缺失、身份或仓库不对时停下恢复，不改用个人身份。
 
 下面在自己的工作树里运行，以 aiwork 为例。首次创建时留空 `pr_number`，并填写标题；只为提问开的 PR 把 `pr_draft` 填成 `'--draft'`，开出的就是草稿 PR。问题答完正式开工要把草稿 PR 标回正式时，像更新一样填好 `pr_number`，再把 `pr_ready` 填成 `'ready'`，同一段命令在构建机器人令牌下执行 `gh pr ready`，不落到别的身份上。更新时填本分支已打开的 PR 编号，先核对仓库、分支和 PR 作者。开工可用草稿说明，完工或修完后填完整说明。使用带引号的 here-document 写入完整 PR 说明。`mktemp` 为每次运行分配独立文件，避免并行覆盖。
 
@@ -124,7 +118,7 @@ PR_BODY
   test -s "$pr_body" || exit 1
   export GIT_TERMINAL_PROMPT=0
   git push --set-upstream origin HEAD || exit
-  GH_TOKEN="$(gh-app-token build --repo SunJ1ayu/aiwork)" || exit
+  GH_TOKEN="$(aiwork-push-client collaboration-token ROUTE)" || exit
   test -n "$GH_TOKEN" || exit 1
   export GH_TOKEN
   if [ -n "$pr_number" ]; then
@@ -140,7 +134,7 @@ PR_BODY
 )
 ```
 
-开 PR 的令牌只在这个子 shell 的环境中交给 `gh`；换取失败或返回空值就退出，不能回退到 `gh` 已登录的个人账号。令牌不放进 URL、认证头选项或助手配置的字符串，也不打印环境、开启认证调试或把令牌写进日志、提交和 PR 说明；示例先关闭 shell 跟踪，避免展开的值进入日志。
+开 PR 的协作令牌只在这个子 shell 的环境中交给 `gh`；换取失败或返回空值就退出，不能回退到 `gh` 已登录的个人账号。令牌不放进 URL、认证头选项或助手配置的字符串，也不打印环境、开启认证调试或把令牌写进日志、提交和 PR 说明；示例先关闭 shell 跟踪，避免展开的值进入日志。
 
 验证推送时，用 `git ls-remote origin refs/heads/分支名` 的结果对照本地 `git rev-parse HEAD`；开 PR 后核对远端 PR 的 head 和作者是本次提交、构建机器人。记录分支、提交号、PR 链接和验证结果，不记录令牌。同时核对该提交的 GitHub 推送事件中 `actor.login` 是项目构建机器人（不是提交作者）；PR 作者也必须是同一个机器人。身份与助手的实际行为需要真推送核实，文档扫描不能证明它们。
 

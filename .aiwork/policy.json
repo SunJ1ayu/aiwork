@@ -113,7 +113,12 @@
     "bin/_review_publication_metadata.py",
     "gate/publication-filter-schema.json",
     "bin/_review_scope.py",
-    "bin/_review_scope.mjs"
+    "bin/_review_scope.mjs",
+    "bin/aiwork-push-broker",
+    "bin/aiwork-push-client",
+    "bin/git-remote-aiwork",
+    "bin/_guarded_push_client.py",
+    "bin/_push-askpass"
   ],
   "review_dispatch": {
     "targets": {

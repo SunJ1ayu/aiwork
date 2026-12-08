@@ -54,6 +54,15 @@ print('201')
                               capture_output=True, text=True, timeout=10, cwd=cwd)
 
 class AppTokenScopeTest(AppTokenHarness):
+    def test_collaboration_permission_is_content_read_only(self):
+        role = self.root / 'apps/review.env'
+        role.write_text(role.read_text().replace('\"contents\":\"read\"', '\"contents\":\"write\"')
+                        .replace('\"pull_requests\":\"write\"', '\"pull_requests\":\"write\",\"administration\":\"write\"'))
+        result = self.invoke(['--collaboration','--repo','SunJ1ayu/aiwork'], ['SunJ1ayu/aiwork'])
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(json.loads(self.request.read_text())['permissions']['contents'],'read')
+        self.assertNotIn('administration',json.loads(self.request.read_text())['permissions'])
+
     def test_real_shell_installation_audit_fd3_revocation_and_failure_status(self):
         # Replace HTTP at Python startup, retaining the real shell, argv and fd3 path.
         mocks = self.root / 'http-fixture'

@@ -24,6 +24,7 @@ SUITES=(
   "family-availability|python3|$ROOT/tests/test_family_availability.py|4"
   "task-cost|python3|$ROOT/tests/test_task_cost.py|3"
   "review-tier-hint|python3|$ROOT/tests/test_review_tier_hint.py|4"
+  "guarded-push|python3|$ROOT/tests/test_guarded_push.py|3"
   "privacy-check|python3|$ROOT/tests/test_privacy_check.py|3"
   "machine-bits|python3|$ROOT/tests/test_machine_bits.py|3"
   "vm-isolation|python3|$ROOT/tests/test_vm_isolation.py|2"

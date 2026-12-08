@@ -174,9 +174,7 @@ import tempfile
 
 root = Path(sys.argv[1])
 workflow = (root / 'workflow/CLAUDE.md').read_text()
-assert 'workflow/CLAUDE.md#机器人推送与开-pr' in (root / 'AGENTS.md').read_text(), 'AGENTS 缺少指向'
-
-# 防的是把认证数据放进命令参数，或直接打印到日志的示例。
+assert 'workflow/CLAUDE.md#机器人推送与开-pr' in (root / 'AGENTS.md').read_text()
 unsafe = re.compile(
     r'http(?:\.[^\s=]+)?\.extraheader\s*='
     r'|https?://[^\s/]+@'
@@ -186,135 +184,81 @@ unsafe = re.compile(
     r'|\b(?:echo|printf|printenv)\b[^\n]*\$\{?(?:GH_TOKEN|GITHUB_TOKEN|token)\b',
     re.I,
 )
-# 只豁免一个无重定向、管道或命令替换的 shell 内建 printf；协议内容由真实执行验证。
-safe_statement = re.compile(r'(?<=;)\s*printf\s+(?:"[^"$`<>|;&]*"|\'[^\'$`<>|;&]*\')(?:\s+[a-zA-Z0-9_=-]+)*\s+"\$token";')
-safe_output = safe_statement.search(workflow).group(0).strip().removesuffix(';')
+
 
 def shell_blocks(text):
     return [block.replace('\\\n', ' ') for block in
             re.findall(r'^```(?:bash|sh|shell)\n(.*?)^```', text, re.M | re.S)]
 
 
-def check_workflow(text):
-    assert text.count('\n## 机器人推送与开 PR\n') == 1, '机器人推送说明须只有一个入口'
-    commands = []
-    for block in shell_blocks(text):
-        for line in block.splitlines():
-            if line.lstrip().startswith('git config '):
-                commands.append(shlex.split(line))
-    for block in shell_blocks(text):
+def check_workflow(text, execute=False):
+    assert text.count('\n## 机器人推送与开 PR\n') == 1
+    assert 'docs/guarded-push.md' in text
+    blocks = shell_blocks(text)
+    for block in blocks:
+        assert not unsafe.search(block), '认证数据不能进入参数或日志'
+        assert not re.search(r'^\s*set\s+-[^\n]*x', block, re.M)
+        remaining = block.replace('test -n "$GH_TOKEN"', '')
+        assert not re.search(r'\$\{?(?:GH_TOKEN|GITHUB_TOKEN|token)\b', remaining), '凭证仅交给协作进程环境'
         for line in block.splitlines():
             words = shlex.split(line) if line.strip().startswith('git ') else []
             if 'push' in words:
-                assert words[1] == 'push', '推送不得携带覆盖凭证设置的命令选项'
-    helpers = [words[-1] for words in commands if words[-1].startswith('!')]
-    assert len(helpers) == 1, '文档须包含一个可执行凭证助手配置'
-    helper = helpers[0]
-    # 只放过交给 Git 的这一句 stdout，助手其余内容仍受原有扫描约束。
-    assert len(safe_statement.findall(helper)) == 1, '助手须只有一句凭证输出'
-    remaining = safe_statement.sub('', helper, count=1)
-    assert not unsafe.search(remaining), '助手含不安全的认证示例'
-    remaining = remaining.replace('test -n "$token"', '')
-    assert not re.search(r'\$\{?(?:token|GH_TOKEN|GITHUB_TOKEN)\b', remaining), '助手把令牌用于凭证输出以外的位置'
-    for block in shell_blocks(text):
-        assert not unsafe.search(block.replace(helper, safe_statement.sub('', helper))), '命令含不安全的认证示例'
-
-    with tempfile.TemporaryDirectory() as temporary:
-        directory = Path(temporary)
-        tool = directory / 'gh-app-token'
-        home = directory / 'home'
-        (home / '.config').mkdir(parents=True)
-        calls = directory / 'token-calls'
-        tool.write_text('#!/bin/sh\nprintf called >> "$TOKEN_CALLS"\nprintf "%s\\n" fixture-credential\n')
-        tool.chmod(0o700)
-        env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-        env.update(PATH=str(directory) + os.pathsep + os.environ.get('PATH', os.defpath),
-                   HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'),
-                   GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=str(home / '.gitconfig'),
-                   GIT_TERMINAL_PROMPT='0', TOKEN_CALLS=str(calls))
-
-        def run(args, **kwargs):
-            result = subprocess.run(args, cwd=directory, env=env, text=True,
-                                    capture_output=True, **kwargs)
-            assert 'fixture-credential' not in result.stderr, '凭证泄漏到标准错误'
+                assert words[1] == 'push', '推送不得覆盖仓库传输设置'
+            assert not (words and 'credential.helper' in line), '不重新安装内容凭证助手'
+    assert any('git remote set-url --push origin aiwork::ROUTE' in b for b in blocks)
+    requests = [b for b in blocks if 'pr_body=' in b and 'git push' in b]
+    assert len(requests) == 1
+    script = requests[0]
+    assert 'GH_TOKEN="$(aiwork-push-client collaboration-token ROUTE)" || exit' in script
+    assert 'test -n "$GH_TOKEN" || exit 1' in script and 'export GH_TOKEN' in script
+    if not execute:
+        return
+    with tempfile.TemporaryDirectory() as td:
+        directory = Path(td)
+        (directory / 'git').write_text('#!/bin/sh\n[ "$1" = push ] || exit 8\n')
+        (directory / 'aiwork-push-client').write_text('#!/bin/sh\n[ "$*" = "collaboration-token ROUTE" ] || exit 8\nprintf "%s\\n" fixture-collaboration\n')
+        gh = directory / 'gh'
+        gh.write_text('#!/usr/bin/env python3\nimport os,pathlib,sys\nassert os.environ["GH_TOKEN"]=="fixture-collaboration"\nassert sys.argv[1:3]==["pr","create"]\nassert pathlib.Path(sys.argv[sys.argv.index("--body-file")+1]).is_file()\npathlib.Path(os.environ["PR_CALLED"]).touch()\nprint("fixture-pr")\n')
+        for tool in directory.iterdir():
+            tool.chmod(0o700)
+        env = dict(os.environ, HOME=td, TMPDIR=td, PR_CALLED=str(directory/'created'),
+                   PATH=td+os.pathsep+os.environ.get('PATH', os.defpath))
+        for key in ('GH_TOKEN', 'GITHUB_TOKEN'):
+            env.pop(key, None)
+        def run():
+            result = subprocess.run(['sh','-c',script], env=env, cwd=td,
+                                    capture_output=True, text=True)
+            assert 'fixture-collaboration' not in result.stdout+result.stderr
             return result
-
-        run(['git', 'init', '-q'], check=True)
-        credential_key = 'credential.https://github.com.helper'
-        run(['git', 'config', '--local', credential_key, 'store'], check=True)
-        expected_config = [('credential.helper', ''), (credential_key, ''), (credential_key, helper)]
-        for _ in range(2):
-            for command in commands:
-                result = run(command)
-                assert result.returncode == 0 or ('--unset-all' in command and result.returncode == 5)
-            output = run(['git', 'config', '--null', '--get-regexp', r'^credential\.'], check=True).stdout
-            actual_config = [tuple(entry.split('\n', 1)) for entry in output.rstrip('\0').split('\0')]
-            assert actual_config == expected_config, '最终凭证设置须恰为清空项和文档助手，不许多项或缺项'
-        credential = 'protocol=https\nhost=github.com\nusername=x-access-token\n\n'
-        result = run(['git', 'credential', 'fill'], input=credential, check=True)
-        assert 'password=fixture-credential\n' in result.stdout
-        filled_credential = result.stdout
-
-        def files():
-            return {str(path.relative_to(directory)): path.read_bytes()
-                    for path in directory.rglob('*') if path.is_file()}
-
-        before = files()
-        run(['git', 'credential', 'approve'], input=filled_credential, check=True)
-        assert files() == before, 'approve 调用了取令牌程序或写出了凭证文件'
-        for operation in ('get', 'store', 'erase'):
-            before = files()
-            result = run(['sh', '-c', helper[1:] + ' ' + operation],
-                         input=credential if operation == 'get' else filled_credential, check=True)
-            expected = 'username=x-access-token\npassword=fixture-credential\n' if operation == 'get' else ''
-            assert result.stdout == expected
-            if operation != 'get':
-                assert files() == before, '非 get 操作取了令牌或写入了文件'
-        for url in ('https://github.com.evil.com', 'https://evil.com', 'http://github.com'):
-            result = run(['git', 'credential', 'fill'], input='url=' + url + '\n\n')
-            assert result.returncode != 0 and 'fixture-credential' not in result.stdout
-        for script in ('#!/bin/sh\nexit 1\n', '#!/bin/sh\nexit 0\n'):
-            tool.write_text(script)
-            result = run(['git', 'credential', 'fill'], input=credential)
-            assert result.returncode != 0 and not result.stdout
-            result = run(['sh', '-c', helper[1:] + ' get'])
-            assert result.returncode != 0 and not result.stdout
-    return helper
+        assert run().returncode == 0 and (directory/'created').is_file()
+        for body in ('#!/bin/sh\nexit 1\n', '#!/bin/sh\nexit 0\n'):
+            (directory/'created').unlink(missing_ok=True)
+            (directory/'aiwork-push-client').write_text(body)
+            assert run().returncode != 0 and not (directory/'created').exists()
 
 
-helper = check_workflow(workflow)
-equivalent = workflow.replace(safe_output, r'printf "username=%s\npassword=%s\n" x-access-token "$token"')
-check_workflow(equivalent)
-try:
-    check_workflow(workflow.replace('git push --set-upstream', 'git -c credential.helper=store push --set-upstream'))
-except AssertionError:
-    pass
-else:
-    raise AssertionError('命令行覆盖凭证设置未被拦截')
-# 这些只检查助手自身的令牌输出行为；配置增删统一由完整结果核对覆盖。
-behavior_mutations = {
-    'extra_printf': workflow.replace(helper, helper.replace('; }; f', '; printf \"%s\\n\" \"$token\" > /tmp/credential-leak; }; f')),
-    'stderr': workflow.replace(helper, helper.replace('; printf ', '; echo "$token" >&2; printf ')),
-    'argv': workflow.replace(helper, helper.replace('; printf ', '; sh -c : "$token"; printf ')),
-    'external_printf': workflow.replace(helper, helper.replace(safe_output, 'env ' + safe_output)),
-    'redirect': workflow.replace(helper, helper.replace(safe_output, safe_output + ' >&2')),
-    'pipe': workflow.replace(helper, helper.replace(safe_output, safe_output + ' | tee /dev/stderr')),
-}
-for name, changed in behavior_mutations.items():
-    assert changed != workflow, f'{name}: 变异未命中'
+check_workflow(workflow, execute=True)
+mutations = [
+    workflow.replace('git push --set-upstream', 'git -c credential.helper=store push --set-upstream'),
+    workflow.replace('export GH_TOKEN', 'echo "$GH_TOKEN"\n  export GH_TOKEN'),
+    workflow.replace('export GH_TOKEN', 'sh -c : "$GH_TOKEN"\n  export GH_TOKEN'),
+    workflow.replace('set +x', 'set -x'),
+    workflow.replace('collaboration-token ROUTE', 'other-operation ROUTE'),
+]
+for changed in mutations:
+    assert changed != workflow
     try:
         check_workflow(changed)
-    except (AssertionError, subprocess.CalledProcessError):
+    except AssertionError:
         pass
     else:
-        raise AssertionError(f'{name}: 不安全或不完整的文档仍被接受')
-
-docs = [root / 'AGENTS.md', root / 'README.md', *sorted((root / 'workflow').rglob('*.md'))]
-for path in docs:
-    if path == root / 'workflow/CLAUDE.md':
+        raise AssertionError('不安全或不完整的推送说明仍被接受')
+for path in [root/'AGENTS.md',root/'README.md',*sorted((root/'workflow').rglob('*.md'))]:
+    if path == root/'workflow/CLAUDE.md':
         continue
-    for command in shell_blocks(path.read_text()):
-        assert not unsafe.search(command), f'{path.relative_to(root)} 有不安全的认证示例'
+    for block in shell_blocks(path.read_text()):
+        assert not unsafe.search(block), str(path.relative_to(root))
+
 PY
 check "W4: 机器人推送说明有唯一入口，命令示例不把令牌放进参数或日志" $?
 

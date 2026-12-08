@@ -1,0 +1,5 @@
+#!/bin/sh
+"""exec" "$(/usr/bin/dirname "$(/bin/realpath "$0")")/_python" "$0" "$@"
+Request a collaboration credential. See docs/guarded-push.md."""
+from _guarded_push_client import collaboration_main
+raise SystemExit(collaboration_main())

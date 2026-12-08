@@ -1,0 +1,3 @@
+#!/bin/sh
+# Credential responses are defined by the publisher, not duplicated here.
+exec "$(/usr/bin/dirname "$(/bin/realpath "$0")")/aiwork-push-broker" --askpass "$@"

@@ -3,7 +3,7 @@
 完整工作流见 [workflow/CLAUDE.md](workflow/CLAUDE.md)。
 记录待办或业主决定前，必读 [REVIEW-RULES.md](REVIEW-RULES.md) 第二节第 1 条「待办与业主决定」。
 
-本仓库公开：提交私人内容（密钥、项目名/客户名、配置、日志）会被系统检查拒绝（入口是 `bin/gh-app-token` 换出写令牌前跑的 `bin/privacy-check --unpublished`）；本机工作资料放在 `.gitignore` 挡住的目录里。
+本仓库公开：内容推送由系统检查拒绝私人内容（入口与部署边界见 [受控推送](docs/guarded-push.md)）；本机工作资料放在 `.gitignore` 挡住的目录里。
 
 开发分支从最新 main 拉，开 PR 前先同步 main。
 

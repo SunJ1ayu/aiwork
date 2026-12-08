@@ -23,7 +23,7 @@ GitHub `main` 是 aiwork 的源码准本。改动流程见 [workflow/CLAUDE.md](
 - Local working files stay in the machine data directory outside this checkout.
   里面有哪些东西见 `bin/_aiwork_config.py` 的登记表。This repository is
   public: pushing private content is refused by the system check
-  (`bin/gh-app-token` mints no write token until `bin/privacy-check` passes).
+  ([guarded publication](docs/guarded-push.md)).
 
 ## Layout
 
@@ -78,7 +78,7 @@ chmod 600 ~/.config/aiwork/private-terms
 # 自己编辑 private-terms，一行一个私人词；不要提交词表。
 bin/privacy-check origin/main..HEAD
 bin/privacy-check --all
-bin/privacy-check --unpublished  # 没推上去的提交；换写令牌前系统跑的就是这个
+bin/privacy-check --unpublished  # 本机未发布提交的辅助检查
 bin/privacy-check --files kimi-review-home/config.toml kimi-review-home/hooks/guard.mjs
 bin/privacy-check HEAD  # 当前分支可达的全部历史，含根提交
 ```
@@ -92,9 +92,7 @@ bin/privacy-check HEAD  # 当前分支可达的全部历史，含根提交
 隐私检查通过后，钩子运行 `bin/review-tier-hint.mjs`，读取远端 main 策略并复用 `gate/review-plan.mjs` 提示推送前后的评审档位；需要 Node.js 和远端读取连接。首次推送显示新档位，升档列出触发文件；无法判断时只报原因，不影响推送。
 命中只报 `文件:行号` 和类型，路径本身命中时隐藏路径；路径用 `:0`，提交元数据用 `commit/<SHA>/<字段>:行号`。
 返回码 `0` 为干净，`1` 为命中，`2` 为检查失败。密钥形状只有 `bin/_secret-shapes` 一份定义，供日志脱敏和检查共用。
-带私人内容的推送由系统检查拒绝：`bin/gh-app-token` 换出能写仓库内容的令牌前跑 `bin/privacy-check --unpublished`，
-命中、或本机词表缺失/读不到，都不换令牌（fail-closed），原因只报分类和 `文件:行`，不回显原文；
-`--no-verify` 跳过钩子也躲不开换令牌这道。误报修改本机词表或在运行时拼接测试夹具。
+内容推送的实际入口、协作令牌、拒绝记录和部署边界见 [受控推送](docs/guarded-push.md)。本地钩子与检测器作为辅助检查保留；误报由本机操作员核对词表或测试夹具。
 
 ```bash
 bash bin/rust-check-review-tooling   # THE runner: every suite below, one summary line
@@ -235,6 +233,6 @@ bin/aiwork-config runtime subcodex effort
 
 本项目汇总由云端巡检会话承担，可信账号由项目策略登记；OpenClaw 担任看门人，本机操作员为业主亲手交单的本机助手。实际工具、账号接线和机器设置留在本机，部署入口见 [机器设置目录](docs/machine-settings.md)。依据见 [角色决定](https://github.com/SunJ1ayu/aiwork/issues/43#issuecomment-7272182584)。
 
-跑 Agent 的机器不登录业主的 GitHub；执行方采用同一份工作规矩和权限，各自在普通账号下运行，只读得到自家构建私钥，不通过设置绕过工具自带检查。该边界的依据见 [业主执行方账号决定](https://github.com/SunJ1ayu/aiwork/issues/171#issuecomment-6999202756)；安装手册尚缺的部署步骤在 [#171](https://github.com/SunJ1ayu/aiwork/issues/171) 跟进。
+跑 Agent 的机器不登录业主的 GitHub；执行方采用同一份工作规矩和权限，各自在普通账号下运行；内容发布与协作身份的部署按 [受控推送](docs/guarded-push.md) 核对。该边界的依据见 [业主执行方账号决定](https://github.com/SunJ1ayu/aiwork/issues/171#issuecomment-6999202756)；安装手册尚缺的部署步骤在 [#171](https://github.com/SunJ1ayu/aiwork/issues/171) 跟进。
 
 评审发布前的 P1 起因核对规则见 [REVIEW-RULES 第二节](REVIEW-RULES.md)，汇总处理见 [summary skill](workflow/skills/summary/SKILL.md)。
