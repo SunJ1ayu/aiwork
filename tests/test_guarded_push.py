@@ -54,6 +54,14 @@ if phase:
     expected='fixture-publication' if phase=='push' else 'fixture-collaboration'
     if result.returncode or fields.get('username')!='x-access-token' or fields.get('password')!=expected:
         sys.exit(91)
+    # Simulate Git asking again at a redirected destination during the same push.
+    for url in ('https://elsewhere.invalid', 'https://github.com.example',
+                'http://github.com', 'https://github.com:444',
+                'https://github.com@elsewhere.invalid'):
+        denied=subprocess.run(['/usr/bin/git','-c','credential.helper=','credential','fill'],
+            input='url='+url+'\\n\\n',text=True,capture_output=True)
+        if denied.returncode == 0 or expected in denied.stdout+denied.stderr:
+            sys.exit(92)
     with open({str(self.auth_log)!r},'a') as stream:
         stream.write(phase+'\\n')
 args=[a.replace('https://github.com/example/project.git',{str(self.remote)!r}) for a in args]
@@ -118,6 +126,26 @@ os.execv('/usr/bin/git',['git',*args])
         self.assertEqual(set(self.auth_log.read_text().splitlines()), {'ls-remote','fetch','push'})
         self.assertEqual(self.git('--git-dir='+str(self.remote),'rev-parse',
                                  'refs/heads/openai/credential-definition',cwd=self.root),oid)
+
+    def test_ambiguous_askpass_requests_are_refused(self):
+        env = dict(self.env, AIWORK_PUBLISH_TOKEN='fixture-secret',
+                   AIWORK_PUBLISH_REMOTE='https://github.com/example/project.git')
+        for prompt in ("Password", "Username", "Password for github.com:",
+                       "Password for 'https://github.com@elsewhere.invalid': ",
+                       "Password for 'https://github.com#@elsewhere.invalid': ",
+                       "Password for 'https://github.com': extra",
+                       "Password for 'https://github.com\\n.evil': "):
+            with self.subTest(prompt=prompt):
+                result = subprocess.run([str(self.code/'bin/_push-askpass'), prompt],
+                                        env=env, text=True, capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, '')
+        env.pop('AIWORK_PUBLISH_REMOTE')
+        result = subprocess.run([str(self.code/'bin/_push-askpass'),
+                                 "Password for 'https://github.com': "],
+                                env=env, text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, '')
 
     def test_private_content_is_refused_with_fixed_receipt(self):
         for content in ('ZZ-Imaginary-Publication-Fixture', 'sk'+'-'+'a'*30):
