@@ -11,10 +11,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 BIN = Path(__file__).resolve().parent
 OID = re.compile(r'[0-9a-f]{40}')
 TOKEN_ENV = 'AIWORK_PUBLISH_TOKEN'
+REMOTE_ENV = 'AIWORK_PUBLISH_REMOTE'
 
 
 class Refusal(Exception):
@@ -123,12 +125,13 @@ class Publisher:
                    'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
                    'GIT_TERMINAL_PROMPT': '0', 'GIT_ATTR_NOSYSTEM': '1',
                    'GIT_ASKPASS': str(BIN / '_push-askpass')}
+            remote = 'https://github.com/' + route['repo'] + '.git'
+            env[REMOTE_ENV] = remote
             # Only the reduced collaboration credential can leave the publisher.
             readonly = self.token(route, env, cwd, collaboration=True)
             if op == 'collaboration-token':
                 return {'ok': True, 'token': readonly}
             env[TOKEN_ENV] = readonly
-            remote = 'https://github.com/' + route['repo'] + '.git'
             if op == 'list':
                 result = self.git('ls-remote', '--heads', remote, env=env, cwd=cwd)
                 refs = []
@@ -186,12 +189,23 @@ class Publisher:
 
 
 def credential_answer(prompt):
-    """Git askpass protocol, shared with the publisher's credential environment."""
-    if prompt.startswith('Username'):
-        return 'x-access-token'
-    if prompt.startswith('Password'):
-        return os.environ.get(TOKEN_ENV)
-    return None
+    """Only answer unambiguous Git prompts for the route's HTTPS authority.
+
+    Both token scopes use this gate. The destination comes from the same remote
+    passed to Git; missing context or an unfamiliar prompt must fail closed.
+    """
+    target = urlsplit(os.environ.get(REMOTE_ENV, ''))
+    if (target.scheme != 'https' or not target.netloc or target.username is not None
+            or target.password is not None):
+        return None
+    match = re.fullmatch(r"(Username|Password) for '([^'\r\n]+)': ?", prompt)
+    if not match:
+        return None
+    authority = re.escape(target.netloc)
+    if not re.fullmatch(r'https://(?:x-access-token@)?' + authority + r'(?:/[^?#\s]*)?',
+                        match[2]):
+        return None
+    return 'x-access-token' if match[1] == 'Username' else os.environ.get(TOKEN_ENV)
 
 
 def main():
