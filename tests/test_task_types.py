@@ -91,8 +91,9 @@ class TaskTypes(unittest.TestCase):
     def write_manifest(self, mutate=None):
         # A manifest registers exactly what the writer may see: one staging
         # directory, the listed files and the digests the ticket registered.
-        root = self.folder / 'materials'
-        root.mkdir(exist_ok=True)
+        # Each call stages into a fresh directory so one case cannot leave a
+        # link or an unregistered file behind for the next one.
+        root = Path(tempfile.mkdtemp(prefix='materials-', dir=self.folder))
         self.materials = {'outline.md': 'A tiny outline of the answer.\n',
                           'notes.md': 'Add the two numbers.\n'}
         files = []
@@ -290,6 +291,50 @@ class TaskTypes(unittest.TestCase):
         self.assertEqual(artifact.parent.parent, self.folder / 'tasks')
         self.assertEqual(len(list((self.folder / 'tasks').iterdir())), 1)
 
+    def test_writing_request_carries_no_registered_paths(self):
+        # Registered paths can carry source titles the writer must not see,
+        # so the request marks materials by manifest order, never by name.
+        path, manifest = self.write_manifest()
+        result = self.run_cli('write', '--settings', self.settings,
+                              '--manifest', path, '--model', 'first')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        content = self.requests[0]['messages'][0]['content']
+        sent = json.dumps(self.requests)
+        for entry in manifest['files']:
+            self.assertNotIn(entry['path'], sent)
+        positions = [content.index(self.materials[entry['path']])
+                     for entry in manifest['files']]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_run_record_lifecycle_is_one_definition_for_both_commands(self):
+        # A copied run-record lifecycle drifts as soon as one side changes
+        # alone (REVIEW-RULES 第二节第 1 条「屎山」): the folder, the incomplete
+        # record, the failure kind and the receipt come from one definition.
+        data = json.loads(self.settings.read_text())
+        data['models']['first']['model'] = 'broken'
+        self.write(self.settings.name, data)
+        path, manifest = self.write_manifest()
+        records = {}
+        for command, extra in (('evaluate', ['--suite', self.suite]),
+                               ('write', ['--manifest', path])):
+            result = self.run_cli(command, '--settings', self.settings,
+                                  '--model', 'first', *extra)
+            self.assertNotEqual(result.returncode, 0)
+            receipt = json.loads(result.stdout)
+            self.assertEqual(sorted(receipt), ['result', 'status'])
+            artifact = Path(receipt['result'])
+            self.assertEqual(artifact.parent.parent, self.folder / 'tasks')
+            records[command] = json.loads(artifact.read_text())
+        self.assertEqual(set(records['evaluate']) & set(records['write']),
+                         {'version', 'status', 'model', 'model_digest', 'failure'})
+        for record in records.values():
+            self.assertEqual(record['version'], 1)
+            self.assertEqual(record['status'], 'incomplete')
+            self.assertIsInstance(record['failure'], str)
+        self.assertEqual(records['evaluate']['failure'], records['write']['failure'])
+        self.assertEqual(records['evaluate']['cases'], [])
+        self.assertEqual(records['write']['files'], manifest['files'])
+
     def test_writing_refuses_files_outside_the_manifest(self):
         path, _ = self.write_manifest(
             lambda root, manifest: (root / 'extra.md').write_text('unregistered'))
@@ -326,6 +371,37 @@ class TaskTypes(unittest.TestCase):
             (root / 'notes.md').unlink()
         path, _ = self.write_manifest(drop)
         self.assert_write_refused(path, 'material_missing')
+
+    def test_writing_refuses_remaining_unsafe_manifest_shapes(self):
+        def root_link(root, manifest):
+            real = root.parent / 'real-materials'
+            root.rename(real)
+            root.symlink_to(real, target_is_directory=True)
+        def nested_link(root, manifest):
+            (root / 'inner').mkdir()
+            (root / 'inner' / 'link.md').symlink_to(root / 'notes.md')
+        def special_file(root, manifest):
+            os.mkfifo(str(root / 'pipe'))
+        def not_text(root, manifest):
+            data = b'\xff\xfe not utf-8 \n'
+            (root / 'notes.md').write_bytes(data)
+            manifest['files'][1]['sha256'] = hashlib.sha256(data).hexdigest()
+        def too_large(root, manifest):
+            data = b'x' * (2 * 1024 * 1024 + 1)
+            (root / 'notes.md').write_bytes(data)
+            manifest['files'][1]['sha256'] = hashlib.sha256(data).hexdigest()
+        def duplicate(root, manifest):
+            manifest['files'].append(dict(manifest['files'][0]))
+        cases = [(root_link, 'manifest_root_invalid'),
+                 (nested_link, 'manifest_link_refused'),
+                 (special_file, 'manifest_special_file_refused'),
+                 (not_text, 'material_not_text'),
+                 (too_large, 'material_too_large'),
+                 (duplicate, 'duplicate_manifest_entry')]
+        for mutate, reason in cases:
+            with self.subTest(mutate=mutate.__name__):
+                path, _ = self.write_manifest(mutate)
+                self.assert_write_refused(path, reason)
 
     def test_writing_refuses_unsafe_settings_or_missing_credentials(self):
         path, _ = self.write_manifest()
