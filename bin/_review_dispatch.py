@@ -55,10 +55,11 @@ def dispatch(read_state, identify, run, *, shuffle=None, record=None):
     plan = state['plan']
     if not plan['order']:
         raise ValueError('project default-branch policy has no review_dispatch candidates')
+    fallback = state.get('fallback', {}).get('ready') is True
     attempts, candidates = [], []
     # 不派谁只用关卡的排除清单和已审家族（#245 第 2 条：家族由程序从推送
     # 记录认定，执行方自报多余且可能报错，没有去处）。
-    families = set(state['excluded']) | set(state['reviewed_families'])
+    families = set(state['excluded']) | (set() if fallback else set(state['reviewed_families']))
     unavailable = unavailable_entries(state.get('unavailable'))
     skipped = {}
     for leg in plan['order']:
@@ -77,9 +78,12 @@ def dispatch(read_state, identify, run, *, shuffle=None, record=None):
         families.add(family)
         candidates.append((leg, family, model))
     (shuffle or SystemRandom().shuffle)(candidates)
+    if fallback:
+        history = set(state.get('historical_families', []))
+        candidates.sort(key=lambda item: item[1] in history)
     draw = [item[0] for item in candidates]
     # 关卡已按这个 head 合并时，这一轮已经收尾：不再启动新腿。
-    slots = 0 if state.get('finalized') else state['missing_target']
+    slots = 0 if state.get('finalized') else (1 if fallback else state['missing_target'])
     initial, reserve = draw[:slots], draw[slots:]
     running = {}
 
@@ -95,7 +99,8 @@ def dispatch(read_state, identify, run, *, shuffle=None, record=None):
         outcomes = deepcopy(attempts)
         for attempt in outcomes:
             if attempt.get('status') == 'finished':
-                attempt['confirmed'] = attempt['family'] in state['reviewed_families']
+                attempt['confirmed'] = (state.get('fallback', {}).get('done') is True if fallback
+                                        else attempt['family'] in state['reviewed_families'])
                 if not attempt['confirmed']:
                     attempt['confirmation_reason'] = 'no complete review confirmed by gate'
         # 「本轮因暂不可用跳过没派」只含派发决定那一刻因为暂不可用、从抽选结果或
@@ -104,6 +109,7 @@ def dispatch(read_state, identify, run, *, shuffle=None, record=None):
         fresh = unavailable_entries(state.get('unavailable'))
         skipped_out = {family: fresh.get(family, entry) for family, entry in skipped.items()}
         return deepcopy(dict(head=head, policy_sha=policy_sha, plan=plan,
+                             purpose='fallback' if fallback else 'review',
                              draw=draw, initial=initial, reserve=reserve, attempts=outcomes,
                              finalized=bool(state.get('finalized')),
                              unavailable=state.get('unavailable') or [],
@@ -126,19 +132,22 @@ def dispatch(read_state, identify, run, *, shuffle=None, record=None):
                 candidates.clear()
             pending = sum(attempt['family'] not in state['reviewed_families']
                           for attempt in running.values())
-            available = max(0, state['missing_target'] - pending)
+            available = (int(not any(a.get('status') for a in attempts) and state.get('fallback', {}).get('ready') is True)
+                         if fallback else max(0, state['missing_target'] - pending))
             while available and candidates:
                 leg, family, model = candidates.pop(0)
                 # 补派是又一次派活决定：中途登记进来的暂不可用家族同样不启动。
-                if family in state['excluded'] or family in state['reviewed_families']:
+                if family in state['excluded'] or (not fallback and family in state['reviewed_families']):
                     continue
                 fresh = unavailable_entries(state.get('unavailable'))
                 if family in fresh:
                     skipped[family] = fresh[family]
                     continue
                 attempt = dict(leg=leg, family=family, status='running')
+                if fallback:
+                    attempt['purpose'] = 'fallback'
                 attempts.append(attempt)
-                running[pool.submit(run, leg, model, head)] = attempt
+                running[pool.submit(run, leg, model, head, **({'purpose':'fallback'} if fallback else {}))] = attempt
                 available -= 1
             if not running:
                 break

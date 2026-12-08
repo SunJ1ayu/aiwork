@@ -514,5 +514,15 @@ class RoundOutcomes(unittest.TestCase):
         self.assertEqual(self.dispatches, [(1, 1), (1, 0)], '派成的不重派')
 
 
+class FallbackAutoTests(unittest.TestCase):
+    def test_same_head_shield_allows_only_ready_fallback(self):
+        state={'gate':{'summary':'✅ G1 CI(ci.yml)在当前 head 上通过'}}
+        self.assertEqual(worker.state_reason(state,shielded=True),worker.AutoReason.DISPATCHED)
+        state['fallback']=dict(required=True,ready=True,done=False)
+        self.assertEqual(worker.state_reason(state,shielded=True),worker.AutoReason.DISPATCH)
+        state['fallback'].update(ready=False,done=True)
+        self.assertEqual(worker.state_reason(state,shielded=True),worker.AutoReason.DISPATCHED)
+
+
 if __name__ == '__main__':
     unittest.main()

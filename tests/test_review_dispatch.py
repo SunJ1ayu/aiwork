@@ -766,5 +766,30 @@ class PublisherIntegrationTests(unittest.TestCase):
             self.assertIn(str(failures[0].parent), stderr.getvalue())
 
 
+class FallbackDispatchTests(unittest.TestCase):
+    def test_one_unused_family_even_when_target_full_and_no_repeat(self):
+        state=view(target=2)
+        state.update(reviewed_families=['deepseek','moonshot'],pass_families=['deepseek','moonshot'],
+                     missing_target=0,minimum_met=True,target_met=True,
+                     historical_families=['deepseek','moonshot'])
+        state['fallback']=dict(required=True,ready=True,done=False)
+        calls=[]
+        def run(leg,model,head,*,purpose):
+            self.assertEqual(purpose,'fallback')
+            calls.append(leg)
+            state['fallback'].update(done=True,ready=False)
+            return dict(ok=True)
+        identify=lambda leg:({'a':'deepseek','b':'moonshot','c':'xiaomi','d':'openai'}[leg],None)
+        state['plan']['order'].insert(0,'bad')
+        good_identify=identify
+        def identify(leg):
+            if leg=='bad':raise ValueError('not configured')
+            return good_identify(leg)
+        first=dispatch(lambda:state,identify,run)
+        self.assertEqual(calls,['c'])
+        self.assertEqual(first['attempts'][-1]['purpose'],'fallback')
+        dispatch(lambda:state,identify,run)
+        self.assertEqual(calls,['c'])
+
 if __name__ == '__main__':
     unittest.main()

@@ -26,6 +26,7 @@ import _family_availability
 import _leg_session
 import _review_ci
 import _review_scope
+import _review_findings
 from _review_dispatch import DispatchStopped, StopReason, dispatch
 from _review_result import ADAPTER_IDENTITIES, leg_identity, sha256_bytes
 from _review_findings import archive_findings, report_requirement
@@ -338,10 +339,12 @@ def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: st
     omit_inline = inline_bytes > READER_INLINE_DIFF_BYTES
     head = pr["head"]["sha"]
     incremental = scope is not None and scope.previous is not None
-    title = '增量复审' if incremental else '当前 HEAD 的完整评审'
+    title = '兜底全审' if scope and scope.fallback else ('增量复审' if incremental else '当前 HEAD 的完整评审')
     instruction = ('只审上一轮 P1 是否修好，以及下列新改部分；不要重新全审或读取别的腿的报告。'
                    'P1 起因仍按本 PR 全部改动填写，旧 P1 的起因不必在新改部分中。'
                    if incremental else '请独立审查这次 PR 的完整改动，亲自检查涉及的文件及调用方、测试和系统约束。')
+    if scope and scope.fallback:
+        instruction += _review_findings.fallback_requirement()
     scope_section = ''
     if incremental:
         scope_section = (f"上一轮 head: {scope.previous['value']['head_sha']}\n"
@@ -350,6 +353,8 @@ def task_text(number: int, pr: dict, merge_base: str, files: list[str], diff: st
                          + json.dumps(scope.p1, ensure_ascii=False, indent=2) + '\n\n')
     elif scope is not None:
         scope_section = '本轮全审原因：' + scope.reason + '\n\n'
+        if scope.fallback and scope.p1:
+            scope_section += '## 上一轮汇总的 P1 清单（核对复发）\n' + json.dumps(scope.p1, ensure_ascii=False) + '\n\n'
     diff_name = '新改部分 diff' if incremental else '完整 diff'
     diff_heading = ('## 新改部分 diff（上一轮 head → HEAD，已排除 main 的改动）'
                     if incremental else '## 完整 diff（merge base → HEAD）')
@@ -425,7 +430,7 @@ def rebuild_retry_view(
             "rebuilt snapshot does not match the first attempt (" + ", ".join(mismatched) + ")")
     if scope is not None:
         selection = (dict(record=scope.previous, p1=scope.p1) if scope.previous
-                     else dict(reason=scope.reason))
+                     else dict(reason=scope.reason, fallback=scope.fallback, p1=scope.p1))
         rebuilt = _review_scope.review_scope(repo, pr, merge_base, files, diff, changes, selection=selection)
         if rebuilt != scope:
             raise ReviewError('rebuilt incremental scope does not match the first attempt')
@@ -739,6 +744,8 @@ def public_dispatch_report(report):
         value = report.get(key)
         if isinstance(value, str) and SHA.fullmatch(value):
             public[key] = value
+    if report.get('purpose') == 'fallback':
+        public['purpose'] = 'fallback'
     for key in ('draw', 'initial', 'reserve'):
         public[key] = [leg for leg in report.get(key, []) if isinstance(leg, str) and leg in legs]
     plan = report.get('plan', {})
@@ -769,6 +776,8 @@ def public_dispatch_report(report):
         if attempt.get('leg') not in legs:
             continue
         item = {'leg': attempt['leg']}
+        if attempt.get('purpose') == 'fallback':
+            item['purpose'] = 'fallback'
         if attempt.get('status') in ('running', 'finished') or attempt.get('started') is True:
             item['started'] = True
         if not stopped and type(attempt.get('confirmed')) is bool:
@@ -887,7 +896,7 @@ def auto_dispatch(repository: str, number: int, *,
                 pass
             print('review-pr: public record unavailable; continuing dispatch', file=sys.stderr)
 
-    def run(leg, model, head):
+    def run(leg, model, head, *, purpose=None):
         env = dict(os.environ)
         for key in ('GH_TOKEN', 'GITHUB_TOKEN', 'AIWORK_REVIEW_GIT_TOKEN', 'GIT_ASKPASS'):
             env.pop(key, None)
@@ -896,7 +905,7 @@ def auto_dispatch(repository: str, number: int, *,
         print(f'review-pr: dispatch {leg} at {head[:12]}', file=sys.stderr, flush=True)
         attempts.append(leg)
         result = subprocess.run([str(BIN / 'review-pr'), str(number), '--repo', repository,
-                                 '--leg', leg, '--expected-head', head],
+                                 '--leg', leg, '--expected-head', head] + (['--fallback'] if purpose == 'fallback' else []),
                                 env=env, text=True, capture_output=True, check=False)
         diagnostic = redact(result.stdout + result.stderr)
         (directory / f'{leg}.log').write_text(diagnostic, encoding='utf-8')
@@ -953,6 +962,7 @@ def main() -> int:
                         help="target owner/name (default: this checkout's origin)")
     parser.add_argument("--leg", default=None)
     parser.add_argument('--auto', action='store_true', help='dispatch from project main policy')
+    parser.add_argument('--fallback', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--expected-head', help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", action="store_true",
                         help="print the task only; allow previewing merged PRs; never run a leg or publish")
@@ -1035,6 +1045,11 @@ def main() -> int:
                     number=args.pr, policy=ci_policy)
                 selection = _review_scope.previous_review(
                     token, repository, args.pr, (target_policy or {}).get('modification_rounds'), pr['head']['sha'])
+                if args.fallback:
+                    state = read_dispatch_state(repository, args.pr)
+                    if state['head'] != pr['head']['sha'] or not state.get('fallback', {}).get('ready'):
+                        raise ReviewError('兜底当前不可派或已交卷')
+                    selection = dict(selection, fallback=True)
                 scope = _review_scope.review_scope(repo, pr, merge_base, files, diff, changes, selection=selection)
                 task = directory / "task.md"
 
@@ -1094,12 +1109,14 @@ def main() -> int:
                 note_availability(result, attempt_directory)
                 model = publishable_model(result)
                 report = _leg_session.review_report(report_path)
-                report, publication_verdict, downgraded = filter_report(report, result["verdict"], diff, changes)
+                report, publication_verdict, downgraded = filter_report(report, result["verdict"], diff, changes, fallback=scope.fallback)
                 identity = leg_identity(selected_leg, model)
                 if identity is None or identity[0] != family or not model.startswith(identity[1]):
                     raise ReviewError("review leg model does not match selected family")
                 block = {"verdict": publication_verdict, "head_sha": pr["head"]["sha"],
                          "model": model, "family": family, "completeness": completeness(result)}
+                if scope.fallback:
+                    block['purpose'] = 'fallback'
                 body = build_body(selected_leg, model, report, block, notices=notices, downgraded=downgraded)
                 save_publication(directory, body=body, repository=repository, number=args.pr,
                                  leg=selected_leg, head=pr['head']['sha'])

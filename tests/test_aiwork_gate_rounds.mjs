@@ -138,7 +138,7 @@ test("旧 PR 和冒充者是未知；改写、格式错误、同 head 冲突一�
   }
 });
 
-test("所有汇总输入只追加显示，不改变任何 G1–G8 结果；未配置时整个返回值相同", () => {
+test("汇总仍不授权放行；兜底要求是新增的等待条件，未配置时行为相同", () => {
   const cases = [[], [summary()], [summary(record(), { edited_at: "edited" })],
     [summary(record(OLD)), summary(record(OLDER))], [summary(record(HEAD, "合并", false, ""))],
     [summary(record(), { body: " " + summary().body })],
@@ -151,7 +151,13 @@ test("所有汇总输入只追加显示，不改变任何 G1–G8 结果；未�
     for (const reviews of cases) {
       const f = facts(reviews, over);
       const before = decide(f, baseline), after = decide(f, policy);
-      assert.deepEqual({ ...after, summary: before.summary, round_line: undefined }, { ...before, round_line: undefined });
+      const expected = structuredClone(before);
+      expected.review_state.fallback = after.review_state.fallback;
+      if (f.ci.state === 'success' && before.review_state.pass_families.length >= before.review_state.plan.g3_minimum && after.review_state.fallback.required) {
+        expected.title = '不放行:等待同一 head 的兜底全审完成';
+        expected.conclusion = 'failure';
+      }
+      assert.deepEqual({ ...after, summary: before.summary, round_line: undefined }, { ...expected, round_line: undefined });
       assert.equal(after.summary.replace(`${after.round_line}\n\n`, ""), before.summary);
       assert.deepEqual(decide(f, { ...baseline }), before);
     }
@@ -164,7 +170,13 @@ test("所有汇总输入只追加显示，不改变任何 G1–G8 结果；未�
     for (const reviews of cases) {
       const f = facts([...reviews, extra], { files: [".github/a.yml", "desktop/main.js"] });
       const before = decide(f, baseline), after = decide(f, policy);
-      assert.deepEqual({ ...after, summary: before.summary, round_line: undefined }, { ...before, round_line: undefined });
+      const expected = structuredClone(before);
+      expected.review_state.fallback = after.review_state.fallback;
+      if (f.ci.state === 'success' && before.review_state.pass_families.length >= before.review_state.plan.g3_minimum && after.review_state.fallback.required) {
+        expected.title = '不放行:等待同一 head 的兜底全审完成';
+        expected.conclusion = 'failure';
+      }
+      assert.deepEqual({ ...after, summary: before.summary, round_line: undefined }, { ...expected, round_line: undefined });
     }
   }
 });

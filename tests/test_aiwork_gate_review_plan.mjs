@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { reviewPlan, validateReviewPolicy } from '../gate/review-plan.mjs';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { decide } from '../gate/decide.mjs';
 import { validatePolicy } from '../gate/run.mjs';
 const policy = JSON.parse(readFileSync(new URL('../.aiwork/policy.json', import.meta.url)));
@@ -128,4 +130,103 @@ test('restored Codex candidate is available in every tier and remains independen
       assert.equal(state.reviewed_families.includes('openai'), !ownFamily, login);
     }
   }
+});
+
+const summary = (sha, step, hasP1, id) => ({id, login:policy.modification_rounds.summary_account,
+  type:'User',state:'COMMENTED',commit_id:sha,submitted_at:`2026-11-10T00:00:${id}Z`,
+  body:'```aiwork-summary\n'+JSON.stringify({head_sha:sha,next_step:step,has_p1:hasP1})+'\n```'+
+    (step==='照单修'?'\n修改单\n```aiwork-summary-p1\n'+JSON.stringify({p1:[{id:'p1',location:'file:1',problem:'wrong'}]})+'\n```':'')});
+test('兜底等待当前无 P1 汇总；首轮无 P1 不派；兜底 PASS 不凑底线',()=>{
+  const f=facts(['deepseek'],['bin/tool']);
+  assert.equal(decide(f,policy).review_state.fallback.required,false);
+  f.reviews.push(summary('b'.repeat(40),'照单修',true,10));
+  let r=decide(f,policy);
+  assert.equal(r.review_state.fallback.required,true);
+  assert.equal(r.review_state.fallback.ready,false);
+  assert.equal(r.conclusion,'failure');
+  f.reviews.push(summary(head,'合并',false,11));
+  r=decide(f,policy);
+  assert.equal(r.review_state.fallback.ready,true);
+  const fallback=review('moonshot',20);
+  fallback.body=fallback.body.replace('"completeness":"complete"','"completeness":"complete","purpose":"fallback"');
+  f.reviews.push(fallback);
+  r=decide(f,policy);
+  assert.equal(r.review_state.fallback.done,true);
+  assert.deepEqual(r.review_state.pass_families,['deepseek']);
+  assert.equal(r.review_state.missing_target,1);
+  assert.equal(r.conclusion,'success');
+  f.reviews=f.reviews.filter(v=>v.id!==1);
+  r=decide(f,policy);
+  assert.equal(r.review_state.minimum_met,false);
+  assert.equal(r.conclusion,'failure');
+});
+test('汇总读不清宁可派兜底，兜底 BLOCK 仍拦，旧 head 兜底不沿用',()=>{
+  const f=facts(['deepseek','moonshot'],['bin/tool']);
+  const broken=summary('b'.repeat(40),'照单修',true,10);broken.edited_at='2026-11-11T00:00:00Z';
+  f.reviews.push(broken);
+  assert.equal(decide(f,policy).review_state.fallback.ready,true);
+  const old=review('xiaomi',20);old.commit_id='c'.repeat(40);
+  old.body=old.body.replace('"completeness":"complete"','"completeness":"complete","purpose":"fallback"');
+  f.reviews.push(old);f.synchronization={review_heads:[old.commit_id]};
+  assert.equal(decide(f,policy).review_state.fallback.done,false);
+});
+
+test('干净同步沿用无 P1 汇总，新 head 真正续派兜底而不借旧 head 交卷',()=>{
+  const f=facts(['deepseek','moonshot'],['bin/tool']);
+  f.reviews.push(summary('b'.repeat(40),'照单修',true,10),summary(head,'合并',false,11));
+  const fallback=review('xiaomi',20);
+  fallback.body=fallback.body.replace('"completeness":"complete"','"completeness":"complete","purpose":"fallback"');
+  f.reviews.push(fallback);
+  assert.equal(decide(f,policy).conclusion,'success');
+  const fresh='c'.repeat(40);
+  f.pr.head_sha=fresh;
+  f.reviews.find(r=>r.id===99).commit_id=fresh;
+  f.synchronization={review_heads:[head]};
+  const r=decide(f,policy);
+  assert.equal(r.review_state.fallback.required,true);
+  assert.equal(r.review_state.fallback.ready,true);
+  assert.equal(r.review_state.fallback.done,false);
+  assert.equal(r.review_state.missing_target,0);
+  assert.match(r.title,/等待同一 head 的兜底/);
+  // Pass the real gate state to the real dispatcher; replace only model execution.
+  const script=`import json,sys
+sys.path.insert(0,sys.argv[1])
+from _review_dispatch import dispatch
+from _review_result import leg_identity
+state=json.load(sys.stdin)
+calls=[]
+def run(leg,model,head,*,purpose):
+    calls.append(dict(leg=leg,head=head,purpose=purpose))
+    state['fallback'].update(ready=False,done=True)
+    return dict(ok=True)
+def identify(leg):
+    return leg_identity(leg,'grok-fixture' if leg=='subcursor' else None)
+dispatch(lambda:state,identify,run,shuffle=lambda items:None)
+dispatch(lambda:state,identify,run,shuffle=lambda items:None)
+print(json.dumps(calls))`;
+  const dispatched=spawnSync('python3',['-c',script,fileURLToPath(new URL('../bin/',import.meta.url))],{
+    input:JSON.stringify({...r.review_state,head:fresh,policy_sha:'d'.repeat(40),gate:{}}),encoding:'utf8'});
+  assert.equal(dispatched.status,0,dispatched.stderr);
+  const calls=JSON.parse(dispatched.stdout);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].purpose,'fallback');
+  assert.equal(calls[0].head,fresh);
+  // Unverified source heads must never start this continuation.
+  delete f.synchronization;
+  assert.equal(decide(f,policy).review_state.fallback.ready,false);
+  // A summary on this head takes precedence by the existing chronological record rule.
+  f.synchronization={review_heads:[head]};
+  f.reviews.push(summary(fresh,'交业主',true,21));
+  assert.equal(decide(f,policy).review_state.fallback.ready,false);
+});
+test('未配置自动派评审的合法策略保持旧关卡行为，不等待兜底',()=>{
+  const legacy=structuredClone(policy);delete legacy.review_dispatch;
+  validatePolicy(legacy);
+  const f=facts(['deepseek','moonshot'],['bin/tool']);
+  f.reviews.push(summary('b'.repeat(40),'照单修',true,10),summary(head,'合并',false,11));
+  const r=decide(f,legacy);
+  assert.equal(r.review_state.fallback.required,false);
+  assert.equal(r.review_state.fallback.ready,false);
+  assert.equal(r.conclusion,'success');
+  assert.doesNotMatch(r.summary,/等待.*兜底/);
 });

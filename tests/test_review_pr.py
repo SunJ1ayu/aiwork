@@ -2631,5 +2631,37 @@ class IncrementalScopeTests(unittest.TestCase):
             self.assertIsNone(fallback.previous)
             self.assertTrue(fallback.reason)
 
+class FallbackTaskTests(unittest.TestCase):
+    def test_real_git_repair_incremental_then_complete_fallback(self):
+        from _review_scope import review_scope
+        module=load_script()
+        with tempfile.TemporaryDirectory() as directory:
+            repo=Path(directory)
+            def git(*args):
+                return subprocess.check_output(['git','-C',directory,*args],text=True).strip()
+            git('init','-q','-b','main');git('config','user.email','test@example.invalid');git('config','user.name','Fixture')
+            git('commit','--allow-empty','-qm','base');base=git('rev-parse','HEAD')
+            (repo/'code.py').write_text('old issue\n');git('add','.');git('commit','-qm','first round');old=git('rev-parse','HEAD')
+            (repo/'code.py').write_text('fixed\n');git('commit','-qam','repair');head=git('rev-parse','HEAD')
+            files,diff,changes=module._leg_session.collect_review_diff(repo,base,head)
+            selection=dict(record=dict(id=42,value=dict(head_sha=old)),p1=[dict(id='p1',location='code.py:1',problem='old issue')])
+            pr=dict(head=dict(sha=head,ref='topic'),base=dict(sha=base,ref='main'))
+            incremental=review_scope(repo,pr,base,files,diff,changes,selection=selection)
+            self.assertIsNotNone(incremental.previous)
+            fallback=review_scope(repo,pr,base,files,diff,changes,selection=dict(selection,fallback=True))
+            task=module.compose_task(repo,number=1,pr=pr,merge_base=base,files=files,diff=diff,changes=changes,
+                review_rules='rules',risks='none',rules_sha='a'*40,repository='example/repo',scope=fallback)
+            self.assertIsNone(fallback.previous)
+            self.assertEqual(fallback.diff,diff)
+            for text in ['兜底全审','完整 diff','+fixed','上一轮汇总的 P1','interaction','regression','introduced']:
+                self.assertIn(text,task)
+            # The publisher, rather than the model, marks the purpose consumed by the gate.
+            block=dict(verdict='PASS',head_sha=head,model='test',family='fixture',completeness='complete',purpose='fallback')
+            body=module.build_body('fixture','test','Conclusion: PASS',block)
+            script="import {parseReviewBlock} from './gate/decide.mjs';let s='';for await(const c of process.stdin)s+=c;console.log(JSON.stringify(parseReviewBlock(s)));"
+            parsed=json.loads(subprocess.check_output(['node','--input-type=module','-e',script],input=body,text=True,cwd=Path(__file__).resolve().parents[1]))
+            self.assertTrue(parsed['ok']);self.assertEqual(parsed['value']['purpose'],block['purpose'])
+
+
 if __name__ == "__main__":
     unittest.main()

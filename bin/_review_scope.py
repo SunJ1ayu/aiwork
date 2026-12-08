@@ -31,10 +31,16 @@ class Scope:
     previous: dict | None = None
     p1: list | None = None
     reason: str = ''
+    fallback: bool = False
 
 
 def review_scope(repo, pr, merge_base, files, diff, changes, *, selection):
     full = Scope(files, diff, changes, reason=selection.get('reason', ''))
+    if selection.get('fallback'):
+        full.fallback = True
+        full.p1 = selection.get('p1')
+        full.reason = '增量复审后兜底全审'
+        return full
     if 'record' not in selection:
         return full
     record = selection['record']
