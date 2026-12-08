@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Advisory only. The pre-push hook keeps privacy enforcement separate.
+// Advisory only. Privacy enforcement lives in the pre-push hook and the
+// gh-app-token write-token gate, not here.
 import { execFileSync } from 'node:child_process';
 import { reviewPlan } from '../gate/review-plan.mjs';
 
