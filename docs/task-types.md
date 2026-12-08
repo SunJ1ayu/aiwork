@@ -5,6 +5,7 @@
 ```sh
 bin/task-run plan --type pull-request
 bin/task-run plan --type model-evaluation
+bin/task-run plan --type isolated-writing
 bin/task-run plan --types /absolute/project/task-types.json --type project-type
 ```
 
@@ -42,6 +43,24 @@ bin/task-run plan --types /absolute/project/task-types.json --type project-type
 产物放在 [本机数据目录登记](../bin/_aiwork_config.py) 已有的 `tasks` 项下，运行开始后每次独占一个第一层目录，目录和记录的创建规则见 [task-run 的 evaluate 与 save](../bin/task-run)；沿用该登记的保留期，需长期保留时由项目按自己的记录位置归档，不承诺永久保存。记录固定套件摘要、评分器、模型设置摘要、逐题回答和分数、对比来源摘要。对比前按同一个评分器重算基线分数，拒绝不同套件、缺题、错序、分数对不上及未完成结果。摘要用于核对版本，不代替来源可信性：汇总仍需核对结果来自哪次实际运行。
 
 网络操作的超时设置见 [task-run 的 model_setting 与 infer](../bin/task-run)，不是整轮截止时限。输入拒绝、运行失败、记录保留及停手的约定只在 [类型定义的 model-evaluation.stop](../workflow/task-types.json) 中定义。回执不包含供应商错误原文、地址或凭证。重新派单会生成新目录，不覆盖已完成结果；汇总先看原任务记录再决定是否需要补跑，不能因回执传输失败就重做已完成业务。记录的 `complete` 只表示逐题运行完整，不表示已由汇总验收或已有跨模型比较。基线和本轮结果均留原处，汇总能在指定执行环境读取；不能读取时交回剩余交付步骤，不把原始结果自动贴到公开仓库。
+
+## 隔离写作入口
+
+`bin/task-run write --settings SETTINGS --manifest MANIFEST --model NAME`。清单格式、清单校验和产出记录以 [task-run](../bin/task-run) 为准；环节、输入、产出、验收和停手条件只在[任务类型定义](../workflow/task-types.json)的 `isolated-writing`。模型设置、凭证入口和文本接口契约沿用上节：写作方就是那个无工具的文本接口，只收到一条含清单内文件内容和写作要求的请求。产出照测评的做法放在 tasks 下本轮独立目录，交汇总读取；不进仓库、不开 PR。
+
+清单文件放在清单目录之外，登记清单目录、写作要求和每个文件的登记摘要（示例为占位值）：
+
+```json
+{
+  "version": 1,
+  "instruction": "按材料写出一段说明。",
+  "root": "/absolute/path/to/materials",
+  "files": [{"path": "outline.md", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}],
+  "parameters": {"temperature": 0, "max_tokens": 256}
+}
+```
+
+清单目录只放清单登记的文件，哪些情况算不合格、怎么拒，见 [task-run](../bin/task-run) 和[类型定义](../workflow/task-types.json)的 `stop`，不在这里另抄一份。
 
 ## 合并后的接线与真单验收
 

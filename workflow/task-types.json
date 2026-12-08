@@ -8,6 +8,7 @@
     "review": "docs/review-handoff.md",
     "merge": "gate/README.md#合并",
     "evaluate": "bin/task-run evaluate；仅把固定套件中的每条 prompt 独立交给无工具模型接口。",
+    "write": "bin/task-run write；仅把清单内文件的内容和写作要求交给无工具模型接口。",
     "compare": "bin/task-run evaluate --baseline；拒绝不同套件或未完整完成的结果。",
     "summary": "汇总读取任务产出和已有对比，写结论；不把测评成绩写成 PR 评审票。",
     "record": "REVIEW-RULES.md 第二节第 1 条「待办与业主决定」。"
@@ -29,6 +30,15 @@
       "outputs": "运行开始后在本机 tasks 下本轮独立目录写 result.json；输入校验未通过时的处理见本类型 stop；任务单记录运行回执供汇总读取，不自动公开原始回答。",
       "acceptance": "套件和评分摘要一致、所有题完成且历史结果校验通过，汇总比较并给结论；首次部署另用业主选定模型的真单验收。",
       "stop": "任务完成后交汇总即停；输入校验失败（含套件、基线、设置或凭证不合格）直接拒绝，不留记录、不发请求；运行目录初始化成功后，调用或评分失败保留此前已落盘的未完成记录并停；不自动重试或改题；无 PR、CI、关卡合并与 PR 修改轮数要求。",
+      "review": null
+    },
+    "isolated-writing": {
+      "participants": {"executor": "writer", "subject": "none"},
+      "stages": ["dispatch", "inspect", "write", "summary", "record"],
+      "inputs": "可信任务单指定的清单目录、清单登记的文件与摘要、写作要求；写作方只收到清单内文件的内容和写作要求，其余输入由 bin/task-run write 在发请求前拒绝。",
+      "outputs": "运行开始后在本机 tasks 下本轮独立目录写 result.json；输入校验未通过时的处理见本类型 stop；任务单记录运行回执供汇总读取；产出不进仓库、不开 PR。",
+      "acceptance": "清单校验通过且一次写作完整写入产出，汇总在指定执行环境读取产出并验收；首次部署另用真单验收。",
+      "stop": "任务完成后交汇总即停；输入校验失败（含清单外文件、符号链接、清单目录以外的路径、摘要不符、设置或凭证不合格）直接拒绝，不留记录、不发请求；运行目录初始化成功后，调用失败保留此前已落盘的未完成记录并停；不自动重试或改材料；无 PR、CI、关卡合并与 PR 修改轮数要求。",
       "review": null
     }
   }
