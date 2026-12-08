@@ -387,7 +387,7 @@ test("M10 只看合并标签自己的记录:业主贴了之后 Builder 又贴了
   assert.deepEqual(merges(r.calls), [[10, HEAD]]);
 });
 
-test("轮数显示复用既有读取和分页，不增接口；同 head 每个 PR 的信号都保留，不挡合并", async () => {
+test("未配置自动派评审时轮数复用既有读取和分页，不改变合并行为", async () => {
   const roundPolicy = { ...policy, modification_rounds: { limit: 1, summary_account: "summary-user" } };
   const summary = (head, id = 20, body = null) => ({ id, user: { login: "summary-user", type: "User" },
     state: "COMMENTED", commit_id: head, submitted_at: "2026-09-29T10:00:00Z",
@@ -409,7 +409,7 @@ test("轮数显示复用既有读取和分页，不增接口；同 head 每个 P
     assert.match(after[0].summary, /PR #11[^\n]*轮数：未知/);
     if (variant === stopped) assert.match(after[0].summary, /PR #10[^\n]*停：交业主/);
     else assert.doesNotMatch(after[0].summary, /停：交业主/);
-    assert.deepEqual(merged, [10], "包括停信号和读不清都不挡原有的合并请求");
+    assert.deepEqual(merged, [10], "未配置自动派评审的项目保留原有关卡合并条件");
   }
 });
 

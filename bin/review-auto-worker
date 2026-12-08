@@ -339,7 +339,7 @@ def dispatch_attempt(settings, number, directory, control, explicit=False):
         previous = read_record(record)
         # 已派一轮的挡板只挡自动派（#245 第 3 条）：可信账号贴评审标签是明确的
         # 补派请求，同一 head 已派过也要能再派；自动派仍只派一轮。
-        if auto_shield(previous, head, number) and not explicit:
+        if auto_shield(previous, head, number) and not explicit and not state.get('fallback', {}).get('ready'):
             print('没事可做：同一 PR 同一 head 已派过一轮，不重复派。')
             return
         if record.exists():
@@ -654,7 +654,7 @@ def state_reason(state, *, shielded):
     # 读了关卡状态才判的：CI 绿不绿（只认关卡 G1）、这一 head 派过一轮没有。
     if not ci_green(state):
         return AutoReason.NOT_GREEN
-    if shielded:
+    if shielded and not state.get('fallback', {}).get('ready'):
         return AutoReason.DISPATCHED
     return AutoReason.DISPATCH
 

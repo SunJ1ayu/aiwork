@@ -80,6 +80,7 @@ export function parseReviewBlock(body) {
   if (typeof v.head_sha !== "string" || !SHA_RE.test(v.head_sha)) return { ok: false, why: "head_sha 不是 40 位提交号" };
   if (typeof v.model !== "string" || !v.model.trim()) return { ok: false, why: "缺 model" };
   if (typeof v.family !== "string" || !FAMILY_RE.test(v.family)) return { ok: false, why: "family 不合格" };
+  if (v.purpose !== undefined && v.purpose !== 'fallback') return { ok:false, why:'purpose 不认识' };
   if (!COMPLETENESS.has(v.completeness)) return { ok: false, why: `completeness 不认识:${JSON.stringify(v.completeness)}` };
   return { ok: true, value: v };
 }
@@ -134,6 +135,7 @@ function countableFamily(p, why, scopeReason) {
   if (!p.ok) return { reason: `看不懂:${p.why}` };
   if (why !== null && why !== "") return { reason: why };
   if (scopeReason !== null) return { reason: `评审范围不合格:${scopeReason}` };
+  if (p.value.purpose === 'fallback') return { reason:'兜底不计家数' };
   if (p.value.verdict === "UNKNOWN") return { reason: "结论是 UNKNOWN" };
   return { family: p.value.family };
 }
@@ -284,6 +286,48 @@ export function readSummaryRecords(reviews, config) {
   return { limit, byHead, records: [...byHead.values()], unclear };
 }
 
+export function selectPreviousReview(reviews, config, head, read = null) {
+  if (!config?.summary_account) return { reason: '项目未登记汇总账号' };
+  read ??= readSummaryRecords(reviews, config);
+  if (read.unclear) return { reason: `上一轮汇总读不清：${read.unclear.why}` };
+  const previous = read.records.filter(r => r.value.next_step === '照单修' && r.value.head_sha !== head)
+    .sort(reviewRecordOrder).at(-1);
+  if (!previous) return { reason: '没有更早的照单修记录' };
+  // 清单格式只在 summary skill 定义；其余修改单正文和各腿报告绝不交给腿。
+  const blocks = fencedBlocks(previous.task, 'aiwork-summary-p1');
+  let value;
+  try { value = blocks.length === 1 && blocks[0].valid && JSON.parse(blocks[0].json); } catch {}
+  if (!value || Object.keys(value).join(',') !== 'p1' || !Array.isArray(value.p1) || !value.p1.length ||
+      !value.p1.every(p => p && Object.keys(p).sort().join(',') === 'id,location,problem' &&
+        Object.values(p).every(v => typeof v === 'string' && v.trim())) ||
+      new Set(value.p1.map(p => p.id)).size !== value.p1.length) {
+    return { reason: `上一轮汇总 #${previous.id} 的 P1 清单读不到或读不清` };
+  }
+  const { task, key, ...record } = previous;
+  return { record, p1: value.p1 };
+}
+
+
+function fallbackState(summaryRead, reviews, policy, head, reviewHeads, botReviews, author, excluded) {
+  if (!policy.review_dispatch || !summaryRead) return {required:false,ready:false,done:false,passed:false};
+  const previous = summaryRead.records.filter(r => r.value.next_step === '照单修' && r.value.head_sha !== head);
+  const required = Boolean(summaryRead.unclear || previous.length);
+  const selection = selectPreviousReview(reviews, policy.modification_rounds, head, summaryRead);
+  const uncertain = Boolean(summaryRead.unclear || (previous.length && !selection.record));
+  // 关卡已证明干净同步的来源汇总可启动续派；交卷仍必须发生在新 head。
+  const current = summaryRead.records.filter(r=>reviewHeads.has(r.value.head_sha)).sort(reviewRecordOrder).at(-1);
+  const delivered = botReviews.filter(r => {
+    const p = parseReviewBlock(r.body);
+    const reason = blockReason(r,p);
+    return r.commit_id === head && p.ok && p.value.purpose === 'fallback' &&
+      (reason === null || reason === '') &&
+      reviewScopeReason(r,p.value,head,author,excluded) === null;
+  });
+  const done = delivered.length > 0;
+  const passed = delivered.some(r=>parseReviewBlock(r.body).value.verdict==='PASS');
+  return {required,ready:required && !done && (uncertain || current?.value.has_p1 === false),done,passed};
+}
+
 // 只在直接合并的白名单里用：给挡住合并的记录一个可读名字。记录类型只影响摘要，
 // 是否允许由调用方的白名单判断（合格 PASS、业主当前批准）。
 function directRecordName(r, policy) {
@@ -314,7 +358,7 @@ export function decide(facts, policy) {
   const head = facts.pr.head_sha;
   const lines = [];
   const add = (ok, rule, text) => lines.push(`${ok ? "✅" : "❌"} ${rule} ${text}`);
-  // 汇总记录读一次，只用于轮数显示；白名单不使用汇总记录。
+  // 汇总记录共用同一次读取；用于轮数显示与兜底条件，不授权直接合并。
   const summaryRead = policy.modification_rounds ? readSummaryRecords(facts.reviews, policy.modification_rounds) : null;
 
   // G1
@@ -343,6 +387,11 @@ export function decide(facts, policy) {
   // UNKNOWN 沿用保守边界,不能猜测共享账号这次实际调用的模型。
   const authorFamilies = new Set(author.known ? [author.family]
     : [...Object.values(builderFamilies(policy)), ...(policy.unknown_author_extra_families ?? [])]);
+  const fallback = fallbackState(summaryRead, facts.reviews, policy, head, reviewHeads, botReviews, author, authorFamilies);
+  const historicalFamilies = [...new Set(botReviews.flatMap(r=>{
+    const p=parseReviewBlock(r.body);
+    return p.ok ? [p.value.family] : [];
+  }))];
   const passes = [];
   const reviewed = new Set();
   const blocks = [];
@@ -363,6 +412,7 @@ export function decide(facts, policy) {
       continue;
     }
     const v = p.value;
+    if (v.purpose === 'fallback') continue;
     // 「需要更多信息」不直接合并，不管它是否因范围问题不能算合格评审。
     // 放在范围检查之前，避免 partial / 作者家族等被跳过时漏掉这种表态。
     if (scopeReason !== null) {
@@ -533,6 +583,7 @@ export function decide(facts, policy) {
     if (judging.length || high.length) directReasons.push("改了判卷面或走 high 路径，仍要业主批准并贴合并标签");
     if (!author.known) directReasons.push("作者 UNKNOWN，要业主批准");
     if (facts.pr.draft) directReasons.push("草稿 PR 不能直接合并");
+    if (fallback.required && !fallback.done) directReasons.push('等待同一 head 的兜底全审完成');
     if (!ciOk) directReasons.push(pending ? "CI 还在跑" : "CI 没通过");
     if (!reviewOk) directReasons.push(`合格 PASS 不足底线 ${plan.g3_minimum} 家`);
     if (!targetOk) directReasons.push(`合格 PASS ${passFamilies.length} 家，目标 ${plan.target} 家`);
@@ -550,6 +601,7 @@ export function decide(facts, policy) {
   const verdictLine = (() => {
     if (!ciOk) return pending ? "等 CI" : baseMoved ? "不放行:目标分支改过,CI 要在新目标上重跑" : "不放行:CI 没通过";
     if (!reviewOk) return "不放行:缺合格评审";
+    if (fallback.required && !fallback.done) return "不放行:等待同一 head 的兜底全审完成";
     if (!highOk) return `不放行:high 路径要 ${plan.minimum} 家不同家族都 PASS`;
     if (ownerObjection) return `不放行:${ownerObjection}`;
     if (!ownerOk) return `等业主批准:${needOwner.join("、")}`;
@@ -565,6 +617,8 @@ export function decide(facts, policy) {
     ...(roundLine ? { round_line: roundLine } : {}),
     review_state: {
       plan,
+      fallback,
+      historical_families: historicalFamilies,
       excluded: [...authorFamilies],
       reviewed_families: [...reviewed],
       pass_families: passFamilies,
