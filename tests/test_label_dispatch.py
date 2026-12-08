@@ -841,6 +841,64 @@ class Admission(unittest.TestCase):
         self.assertEqual(p['candidate']['subject'],d.issue_subject(PROJECT['repo'],1))
         self.assertIsNone(self.plan([item(97,[event(10)]),item(124,[event(12)])],self.active())['candidate'])
 
+    def test_fix_waits_ahead_of_an_older_new_task(self):
+        # 只剩一个名额时，先贴标签的新任务单也要给后贴的修改单让位。
+        rows = [item(1, [event(1, label=TASK)], (TASK,)),
+                item(2, [event(2, label=FIX)], (FIX,))]
+        p = self.plan(rows)
+        self.assertEqual(p['candidate']['subject'], d.subject(rows[1]))
+        self.assertEqual(p['candidate']['event']['id'], 2)
+
+    def test_queued_fixes_and_tasks_keep_label_order_among_themselves(self):
+        rows = [item(1, [event(3, label=FIX)], (FIX,)),
+                item(2, [event(2, label=FIX)], (FIX,)),
+                item(3, [event(5, label=TASK)], (TASK,)),
+                item(4, [event(4, label=TASK)], (TASK,))]
+        self.assertEqual(self.plan(rows)['candidate']['event']['id'], 2)
+        self.assertEqual(self.plan(rows[2:])['candidate']['event']['id'], 4)
+
+    def test_priority_does_not_displace_an_occupied_slot(self):
+        rows = [item(97, [event(10)]),
+                item(1, [event(1, label=TASK)], (TASK,)),
+                item(2, [event(2, label=FIX)], (FIX,))]
+        original = self.active()
+        # 唯一的占位仍归原来的单，修改单插不进来。
+        blocked = self.plan(rows, original)
+        self.assertIsNone(blocked['candidate'])
+        self.assertEqual(blocked['state']['active'], d.upgraded(original)['active'])
+        # 有空余时修改单先派，已在运行的单不动。
+        p = self.plan(rows, original, max_active=2)
+        self.assertEqual(p['candidate']['event']['id'], 2)
+        self.assertEqual(p['state']['active'], d.upgraded(original)['active'])
+
+    def test_preview_and_query_choose_the_same_queued_fix(self):
+        rows = [item(1, [event(1, label=TASK)], (TASK,)),
+                item(2, [event(2, label=FIX)], (FIX,))]
+
+        class Fake:
+            accepted_keys = set()
+            posted = []
+            def observe(self, s): return rows
+            def busy(self): return set()
+            def accepted(self, c): return c['key'] in self.accepted_keys
+            def post(self, c):
+                self.posted.append(c['key'])
+                self.accepted_keys.add(c['key'])
+
+        def eligible(record):
+            return [x for x in record['decisions'] if x['reason'] == d.Reason.ELIGIBLE]
+
+        with tempfile.TemporaryDirectory() as td:
+            folder = Path(td)
+            preview = d.poll({}, folder, True, Fake())
+            backend = Fake()
+            formal = d.poll({}, folder, backend=backend)
+        self.assertTrue(preview['ok'])
+        self.assertTrue(formal['ok'])
+        self.assertEqual([x['subject'] for x in eligible(preview)], [d.subject(rows[1])])
+        self.assertEqual([x['subject'] for x in eligible(formal)], [d.subject(rows[1])])
+        self.assertEqual(backend.posted, [d.event_key(PROJECT['repo'], 2)])
+
     def test_family_labels_keep_the_same_trust_and_capacity(self):
         task = 'aiwork:task:deepseek'
         fix = 'aiwork:fix:deepseek'
