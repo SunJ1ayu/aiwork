@@ -144,7 +144,7 @@ DATA_ENTRIES = (
     },
     {
         'name': 'tasks',
-        'purpose': '交给评审的任务书。',
+        'purpose': '交给评审的任务书；测评、写作等任务产出的本轮独立目录。',
         'kind': '工作产物',
         'keep_days': 60,
     },
