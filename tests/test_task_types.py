@@ -5,6 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _no_egress  # noqa: E402,F401
 
 import copy
+import hashlib
 import http.server
 import json
 from pathlib import Path
@@ -87,23 +88,55 @@ class TaskTypes(unittest.TestCase):
         artifact = Path(receipt['result'])
         return artifact, json.loads(artifact.read_text())
 
-    def test_type_selection_keeps_pr_requirements_and_omits_them_for_evaluation(self):
+    def write_manifest(self, mutate=None):
+        # A manifest registers exactly what the writer may see: one staging
+        # directory, the listed files and the digests the ticket registered.
+        root = self.folder / 'materials'
+        root.mkdir(exist_ok=True)
+        self.materials = {'outline.md': 'A tiny outline of the answer.\n',
+                          'notes.md': 'Add the two numbers.\n'}
+        files = []
+        for name, content in self.materials.items():
+            (root / name).write_text(content)
+            files.append({'path': name, 'sha256': hashlib.sha256(content.encode()).hexdigest()})
+        manifest = {'version': 1, 'instruction': 'Write the short answer.',
+                    'root': str(root), 'files': files,
+                    'parameters': {'temperature': 0, 'max_tokens': 32}}
+        if mutate:
+            mutate(root, manifest)
+        return self.write('manifest.json', manifest), manifest
+
+    def assert_write_refused(self, manifest, reason, settings=None):
+        result = self.run_cli('write', '--settings', settings or self.settings,
+                              '--manifest', manifest, '--model', 'first')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(reason, result.stderr)
+        self.assertFalse(self.requests)
+        self.assertFalse(list((self.folder / 'tasks').glob('*/result.json')))
+        planned = self.run_cli('plan', '--type', 'isolated-writing')
+        self.assertEqual(planned.returncode, 0, planned.stderr)
+        stop = json.loads(planned.stdout)['stop']
+        self.assertIn('不发请求', stop)
+        self.assertIn('不留记录', stop)
+
+    def test_type_selection_keeps_pr_requirements_only_for_pull_requests(self):
         for name, required in [('pull-request', {'pull-request', 'ci', 'review', 'merge'}),
-                               ('model-evaluation', {'evaluate', 'compare', 'summary'})]:
+                               ('model-evaluation', {'evaluate', 'compare', 'summary'}),
+                               ('isolated-writing', {'write', 'summary'})]:
             with self.subTest(name=name):
                 result = self.run_cli('plan', '--type', name)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 plan = json.loads(result.stdout)
                 self.assertEqual(plan['id'], name)
                 self.assertTrue(required <= set(plan['stages']))
-                if name == 'model-evaluation':
+                if name != 'pull-request':
                     self.assertTrue({'pull-request', 'ci', 'merge'}.isdisjoint(plan['stages']))
                     self.assertIsNone(plan['review'])
 
     def test_existing_trusted_label_dispatch_carries_type_text(self):
         sys.path.insert(0, str(ROOT / 'bin'))
         import _label_dispatch as dispatch
-        for task_type in ('pull-request', 'model-evaluation'):
+        for task_type in ('pull-request', 'model-evaluation', 'isolated-writing'):
             issue = {'number': 17, 'state': 'open', 'labels': [{'name': 'aiwork:task:openai'}],
                      'body': '## 任务单\n类型 `' + task_type + '`（任务类型定义 `version` 1）'}
             project = {'repo': 'example/project', 'owner': 'owner', 'bot': 'summary',
@@ -228,6 +261,113 @@ class TaskTypes(unittest.TestCase):
         result = self.run_cli('evaluate', '--settings', self.settings,
                              '--suite', self.suite, '--model', 'first')
         self.assert_input_refused(result)
+
+    def test_writing_sends_only_registered_contents_and_instruction(self):
+        path, manifest = self.write_manifest()
+        (self.folder / 'outside-secret.md').write_text('OUTSIDE-CONTENT must never be sent\n')
+        result = self.run_cli('write', '--settings', self.settings,
+                              '--manifest', path, '--model', 'first')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        receipt = json.loads(result.stdout)
+        artifact = Path(receipt['result'])
+        record = json.loads(artifact.read_text())
+        self.assertEqual(record['status'], 'complete')
+        self.assertEqual(record['output'], '4')
+        self.assertEqual(record['files'], manifest['files'])
+        self.assertEqual(len(self.requests), 1)
+        body = self.requests[0]
+        self.assertEqual(sorted(body), ['max_tokens', 'messages', 'model', 'temperature'])
+        self.assertEqual([message['role'] for message in body['messages']], ['user'])
+        content = body['messages'][0]['content']
+        self.assertIn(manifest['instruction'], content)
+        for text in self.materials.values():
+            self.assertIn(text, content)
+        sent = json.dumps(self.requests)
+        self.assertNotIn('OUTSIDE-CONTENT', sent)
+        for entry in manifest['files']:
+            self.assertNotIn(entry['sha256'], sent)
+        self.assertTrue(artifact.parent.name.startswith('isolated-writing-'))
+        self.assertEqual(artifact.parent.parent, self.folder / 'tasks')
+        self.assertEqual(len(list((self.folder / 'tasks').iterdir())), 1)
+
+    def test_writing_refuses_files_outside_the_manifest(self):
+        path, _ = self.write_manifest(
+            lambda root, manifest: (root / 'extra.md').write_text('unregistered'))
+        self.assert_write_refused(path, 'manifest_extra_file')
+
+    def test_writing_refuses_symlinks(self):
+        def swap(root, manifest):
+            (root / 'outline.md').unlink()
+            (root / 'outline.md').symlink_to(root / 'notes.md')
+        path, _ = self.write_manifest(swap)
+        self.assert_write_refused(path, 'manifest_link_refused')
+
+    def test_writing_refuses_paths_outside_the_manifest_directory(self):
+        def escape(root, manifest):
+            (self.folder / 'escape.md').write_text('escaped material\n')
+            manifest['files'][0] = {'path': '../escape.md', 'sha256':
+                hashlib.sha256(b'escaped material\n').hexdigest()}
+        def absolute(root, manifest):
+            manifest['files'][0] = {'path': str(self.folder / 'escape.md'), 'sha256':
+                hashlib.sha256(b'escaped material\n').hexdigest()}
+        for mutate in (escape, absolute):
+            with self.subTest(mutate=mutate.__name__):
+                path, _ = self.write_manifest(mutate)
+                self.assert_write_refused(path, 'manifest_path_outside_root')
+
+    def test_writing_refuses_content_that_differs_from_the_registered_digest(self):
+        def tamper(root, manifest):
+            (root / 'notes.md').write_text('tampered content\n')
+        path, _ = self.write_manifest(tamper)
+        self.assert_write_refused(path, 'manifest_digest_mismatch')
+
+    def test_writing_refuses_registered_files_missing_from_the_manifest_directory(self):
+        def drop(root, manifest):
+            (root / 'notes.md').unlink()
+        path, _ = self.write_manifest(drop)
+        self.assert_write_refused(path, 'material_missing')
+
+    def test_writing_refuses_unsafe_settings_or_missing_credentials(self):
+        path, _ = self.write_manifest()
+        for mutation in ('permissions', 'credentials'):
+            with self.subTest(mutation=mutation):
+                settings = json.loads(self.settings.read_text())
+                reason = 'settings_must_be_owned_private_file'
+                if mutation == 'credentials':
+                    settings['models']['first']['token_env'] = 'MISSING_TASK_TEST_TOKEN'
+                    reason = 'missing_or_invalid_credential'
+                file = self.write('write-unsafe.json', settings)
+                if mutation == 'permissions':
+                    file.chmod(0o644)
+                self.assert_write_refused(path, reason, file)
+
+    def test_writing_errors_leave_incomplete_record_without_private_diagnostics(self):
+        data = json.loads(self.settings.read_text())
+        data['models']['first']['model'] = 'broken'
+        self.write(self.settings.name, data)
+        path, _ = self.write_manifest()
+        result = self.run_cli('write', '--settings', self.settings,
+                              '--manifest', path, '--model', 'first')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('PRIVATE', result.stdout + result.stderr)
+        artifacts = list((self.folder / 'tasks').glob('*/result.json'))
+        self.assertEqual(len(artifacts), 1)
+        record = json.loads(artifacts[0].read_text())
+        self.assertEqual(record['status'], 'incomplete')
+        self.assertIn('failure', record)
+        self.assertNotIn('PRIVATE', artifacts[0].read_text())
+
+    def test_writing_task_declaration_admitted_with_writer_role(self):
+        sys.path.insert(0, str(ROOT / 'bin'))
+        from _task_admission import declaration, task_type
+        policy = {'owner': 'owner'}
+        ticket = {'id': 1, 'user': {'login': 'owner'}, 'editors': ['owner'], 'body':
+                  '## 任务单\n类型 `isolated-writing`（任务类型定义 `version` 1）'}
+        name, version = declaration([[ticket]], policy)
+        self.assertEqual((name, version), ('isolated-writing', 1))
+        selected = task_type(json.loads((ROOT / 'workflow/task-types.json').read_text()),
+                             name, version)
+        self.assertEqual(selected['participants'], {'executor': 'writer', 'subject': 'none'})
 
 
 if __name__ == '__main__':
