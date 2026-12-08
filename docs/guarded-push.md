@@ -21,7 +21,7 @@
 
 Git remote-helper 支持列分支与一次推送一个分支；支持正常更新及明确的强制更新，均核对旧编号。拒绝删除、多 ref 事务、标签和镜像推送。客户端自己的改动不会改变服务端已接收对象；新的提交必须生成新请求并重新检查。
 
-`aiwork-push-client collaboration-token ROUTE` 返回用于开 PR、更新 PR、评论的短期令牌。发布方调用 `gh-app-token --collaboration`，只保留协作与读取权限，仓库内容为只读；返回的权限及仓库仍经实际授权核对。写内容的令牌仅交给发布方自己的 Git 子进程，不返回客户端，也不放入参数、远端地址或记录。评审、汇总、关卡和看门人的入口不变。
+`aiwork-push-client collaboration-token ROUTE` 返回用于开 PR、更新 PR、评论的短期令牌。发布方调用 `gh-app-token --collaboration`，只保留协作与读取权限，仓库内容为只读；返回的权限及仓库仍经实际授权核对。发布方回答 Git 凭证时的目标 HTTPS 主机限定由 [credential_answer](../bin/aiwork-push-broker) 定义，写令牌与协作令牌共用该入口。写内容的令牌仅交给发布方自己的 Git 子进程，不返回客户端，也不放入参数、远端地址或记录。评审、汇总、关卡和看门人的入口不变。
 
 ## 部署边界与更新
 
