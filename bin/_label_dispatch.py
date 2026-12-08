@@ -183,6 +183,12 @@ def label_family(label):
     return parts[2] if len(parts) == 3 and parts[2] else None
 
 
+def queue_rank(label):
+    # 修改单是已评审 PR 的返工：等待时排在所有新任务单前面，先占空出的名额。
+    # 同类仍按贴标签先后；未列出的标签按新任务单排。
+    return 0 if label_kind(label) == 'aiwork:fix' else 1
+
+
 def relevant(row):
     return sorted((e for e in row['events'] if e.get('event') in ('labeled','unlabeled')
                    and label_kind((e.get('label') or {}).get('name', ''))),key=lambda e:int(e['id']))
@@ -262,7 +268,8 @@ def plan(rows, original, busy, stops, max_active=DEFAULT_MAX_ACTIVE, unavailable
                         decision['availability']=unavailable_by_family[family]
                     decisions.append(decision)
                 else:candidates.append({'subject':name,'key':key,'event':e,'project':row['project'],'issue':row['issue']})
-    candidates.sort(key=lambda c:(int(c['event']['id']),c['subject']))
+    candidates.sort(key=lambda c:(queue_rank(c['event']['label']['name']),
+                                  int(c['event']['id']),c['subject']))
     occupied=set(active) | set(busy)
     # Continuations reuse their issue's slot, independently of other live lanes.
     eligible=[c for c in candidates if c['subject'] not in rejected and c['subject'] not in busy and c['subject'] not in blocked
