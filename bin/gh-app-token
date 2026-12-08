@@ -6,6 +6,8 @@ aiwork_init "${0##*/}" || exit 78
 #   --grant:不打印 token,只打印 GitHub 实际给的权限、仓库和到期时间(验收用)。
 #   --installation-audit: 只核对安装范围，与 --repo 互斥；输出数字仓库编号，不输出名称或令牌。
 #   --repo:在角色配置内只要本次任务的仓库,并核实 GitHub 返回的完整仓库名。
+#   令牌带 contents:write 时，换之前先跑 bin/privacy-check --unpublished（#285）：
+#   要推的改动里有私人内容、或本机词表缺失/读不到，就不换令牌。
 #
 # 三层:App = 角色和权限(GitHub 上建);本脚本 = 适配器(拿私钥换短期令牌);模型 = 谁来用这个令牌。
 # 换模型不碰这里;换 App 或收窄权限只改角色配置 ~/.config/aiwork/apps/<角色>.env:
@@ -58,6 +60,19 @@ if [ -n "$repo_scope" ]; then
     $configured | split(" ") | map(select(ascii_downcase == ($wanted | ascii_downcase))) | first // empty')
   [ -n "$scoped_name" ] || { echo 'gh-app-token: 目标仓库不在角色配置范围内' >&2; exit 2; }
   REPOS="$scoped_name"
+fi
+
+# 换出能写仓库内容的令牌前，先查没推上去的提交（#285）：命中或查不了都不换（fail-closed）。
+# 原因只报分类和 文件:行，不回显原文；只看未推送的提交，不翻远端已有的旧历史。
+# 任何推法（git push、--no-verify、别的脚本、改过的提交说明、gh api 写入）取写令牌都要过这里。
+if [ "$mode" != --installation-audit ] && jq -e '.contents == "write"' <<<"$PERMISSIONS" >/dev/null 2>&1; then
+  if ! gate_hits=$("$BIN_DIR/privacy-check" --unpublished); then
+    echo 'gh-app-token: 拒绝换写令牌：要推的改动里有私有内容，或本机私人词表缺失/读不到（不回显原文）' >&2
+    if [ -n "$gate_hits" ]; then
+      printf '%s\n' "$gate_hits" >&2
+    fi
+    exit 1
+  fi
 fi
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
