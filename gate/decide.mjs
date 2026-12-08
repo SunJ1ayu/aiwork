@@ -308,17 +308,19 @@ export function selectPreviousReview(reviews, config, head, read = null) {
 }
 
 
-function fallbackState(summaryRead, reviews, policy, head, botReviews, author, excluded) {
-  if (!summaryRead) return {required:false,ready:false,done:false,passed:false};
+function fallbackState(summaryRead, reviews, policy, head, reviewHeads, botReviews, author, excluded) {
+  if (!policy.review_dispatch || !summaryRead) return {required:false,ready:false,done:false,passed:false};
   const previous = summaryRead.records.filter(r => r.value.next_step === '照单修' && r.value.head_sha !== head);
   const required = Boolean(summaryRead.unclear || previous.length);
   const selection = selectPreviousReview(reviews, policy.modification_rounds, head, summaryRead);
   const uncertain = Boolean(summaryRead.unclear || (previous.length && !selection.record));
-  const current = summaryRead.records.filter(r=>r.value.head_sha===head).sort(reviewRecordOrder).at(-1);
+  // 关卡已证明干净同步的来源汇总可启动续派；交卷仍必须发生在新 head。
+  const current = summaryRead.records.filter(r=>reviewHeads.has(r.value.head_sha)).sort(reviewRecordOrder).at(-1);
   const delivered = botReviews.filter(r => {
     const p = parseReviewBlock(r.body);
+    const reason = blockReason(r,p);
     return r.commit_id === head && p.ok && p.value.purpose === 'fallback' &&
-      (blockReason(r,p) === null || blockReason(r,p) === '') &&
+      (reason === null || reason === '') &&
       reviewScopeReason(r,p.value,head,author,excluded) === null;
   });
   const done = delivered.length > 0;
@@ -385,7 +387,7 @@ export function decide(facts, policy) {
   // UNKNOWN 沿用保守边界,不能猜测共享账号这次实际调用的模型。
   const authorFamilies = new Set(author.known ? [author.family]
     : [...Object.values(builderFamilies(policy)), ...(policy.unknown_author_extra_families ?? [])]);
-  const fallback = fallbackState(summaryRead, facts.reviews, policy, head, botReviews, author, authorFamilies);
+  const fallback = fallbackState(summaryRead, facts.reviews, policy, head, reviewHeads, botReviews, author, authorFamilies);
   const historicalFamilies = [...new Set(botReviews.flatMap(r=>{
     const p=parseReviewBlock(r.body);
     return p.ok ? [p.value.family] : [];

@@ -29,7 +29,7 @@ SETTINGS 是仓库外、权限 600 的 JSON 文件，父目录权限 700。必�
 
 ### 同一 head 的兜底续派
 
-兜底条件、允许拦截的范围与家数边界见 [REVIEW-RULES 第四节第 1 条](../REVIEW-RULES.md)。关卡在 `review_state.fallback` 返回 required、ready、done、passed；记录读取仍复用 `readSummaryRecords`，不由宿主解释汇总正文。自动扫描和派前核对在 ready 时允许越过本 head 普通评审已派的挡板，仍使用同一入口、容量与请求锁。派发器只选一家，优先使用关卡按项目策略认出的历史评审家族之外的候选；暂不可用与执行方家族照常排除。发布器在结论块写 `purpose: fallback`，关卡把它与凑家数的评审分开。同一 head 已有完整独立兜底交卷就不再派；失败、中断或没有可核实交卷时仍按原恢复流程处理，不把未交卷当通过。兜底不得沿用到另一个 head。
+兜底条件、允许拦截的范围与家数边界见 [REVIEW-RULES 第四节第 1 条](../REVIEW-RULES.md)。关卡在 `review_state.fallback` 返回 required、ready、done、passed；记录读取仍复用 `readSummaryRecords`，不由宿主解释汇总正文。自动扫描和派前核对在 ready 时允许越过本 head 普通评审已派的挡板，仍使用同一入口、容量与请求锁。派发器只选一家，优先使用关卡按项目策略认出的历史评审家族之外的候选；暂不可用与执行方家族照常排除。发布器在结论块写 `purpose: fallback`，关卡把它与凑家数的评审分开。同一 head 已有完整独立兜底交卷就不再派；失败、中断或没有可核实交卷时仍按原恢复流程处理，不把未交卷当通过。兜底不得沿用到另一个 head；干净同步后，关卡已核实可沿用的无 P1 汇总可启动新 head 的兜底续派，不重新等待汇总。未配置 `review_dispatch` 的项目不启用兜底等待条件。
 
 ## 评审标签触发
 

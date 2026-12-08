@@ -351,4 +351,4 @@ S0–S13e（含 S12a–S12d）验收全部符合预期,且之后至少 5 个真�
 
 ### 增量复审后的兜底
 
-条件与停手见 [REVIEW-RULES 第四节第 1 条及第三节](../REVIEW-RULES.md)。`decide` 与复审任务书共用汇总记录读取和上一轮 P1 清单选择。修过的 PR 在同一 head 的完整兜底交卷前不放行；兜底结论块由发布程序标记 `purpose: fallback`，PASS、完整交卷及汇总降级均不计入 G3/G6 家数，BLOCK 仍按 G5 处理。完整兜底只对自己所在的当前 head 有效，不借干净同步沿用来源的兜底补当前 head。派发接线见 [唯一入口](../docs/review-handoff.md#同一-head-的兜底续派)。
+条件与停手见 [REVIEW-RULES 第四节第 1 条及第三节](../REVIEW-RULES.md)。`decide` 与复审任务书共用汇总记录读取和上一轮 P1 清单选择。配置了 `review_dispatch` 的项目，修过的 PR 在同一 head 的完整兜底交卷前不放行；兜底结论块由发布程序标记 `purpose: fallback`，PASS、完整交卷及汇总降级均不计入 G3/G6 家数，BLOCK 仍按 G5 处理。完整兜底只对自己所在的当前 head 有效，不借干净同步沿用来源的兜底补当前 head；但沿用来源的无 P1 汇总可以启动新 head 的兜底，避免同步后无腿可派。未配置 `review_dispatch` 的项目保留原有关卡行为。派发接线见 [唯一入口](../docs/review-handoff.md#同一-head-的兜底续派)。
