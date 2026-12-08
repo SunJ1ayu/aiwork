@@ -103,6 +103,28 @@ class PublicationTests(unittest.TestCase):
         result=self.push('unavailable')
         self.assertNotEqual(result.returncode,0)
         self.assertIn('privacy_check_unavailable',(self.state/'history.jsonl').read_text())
+        (self.settings/'private-terms').mkdir()
+        self.assertNotEqual(self.push('unreadable').returncode,0)
+
+    def test_target_scope_and_remote_change(self):
+        (self.repo/'file.txt').write_text('ordinary change\n')
+        oid=self.commit()
+        result=subprocess.run(['git','push','aiwork::fixture','HEAD:refs/heads/main'],
+                              cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=50)
+        self.assertNotEqual(result.returncode,0)
+        sys.path.insert(0,str(ROOT/'bin'))
+        from _guarded_push_client import request, snapshot
+        saved=os.getcwd()
+        try:
+            os.chdir(self.repo)
+            pack=snapshot(oid)
+            config=json.loads((self.client_settings/'push-client.json').read_text())
+            result=request(config,{'op':'push','route':'fixture','ref':'refs/heads/openai/stale',
+                'new':oid,'old':'1'*40,'force':True,'size':len(pack)},pack)
+            self.assertFalse(result['ok'])
+            self.assertEqual(result['reason'],'remote_changed')
+        finally:
+            os.chdir(saved)
 
     def test_pinned_snapshot_and_later_revision(self):
         sys.path.insert(0,str(ROOT/'bin'))
