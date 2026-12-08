@@ -14,6 +14,7 @@ import tempfile
 
 BIN = Path(__file__).resolve().parent
 OID = re.compile(r'[0-9a-f]{40}')
+TOKEN_ENV = 'AIWORK_PUBLISH_TOKEN'
 
 
 class Refusal(Exception):
@@ -126,7 +127,7 @@ class Publisher:
             readonly = self.token(route, env, cwd, collaboration=True)
             if op == 'collaboration-token':
                 return {'ok': True, 'token': readonly}
-            env['AIWORK_PUBLISH_TOKEN'] = readonly
+            env[TOKEN_ENV] = readonly
             remote = 'https://github.com/' + route['repo'] + '.git'
             if op == 'list':
                 result = self.git('ls-remote', '--heads', remote, env=env, cwd=cwd)
@@ -177,14 +178,29 @@ class Publisher:
                               checked.stdout if checked.returncode == 1 else None)
             # The private object store and explicit object ID bind check and push.
             self.audit('checked', request)
-            env['AIWORK_PUBLISH_TOKEN'] = self.token(route, env, cwd)
+            env[TOKEN_ENV] = self.token(route, env, cwd)
             self.git('push', '--quiet', '--porcelain', '--no-verify',
                      '--force-with-lease=' + ref + ':' + (actual if actual != '0' * 40 else ''),
                      'origin', new + ':' + ref, env=env, cwd=cwd)
             return {'ok': True, 'commit': new}
 
 
+def credential_answer(prompt):
+    """Git askpass protocol, shared with the publisher's credential environment."""
+    if prompt.startswith('Username'):
+        return 'x-access-token'
+    if prompt.startswith('Password'):
+        return os.environ.get(TOKEN_ENV)
+    return None
+
+
 def main():
+    if sys.argv[1:2] == ['--askpass']:
+        answer = credential_answer(sys.argv[2]) if len(sys.argv) == 3 else None
+        if not answer:
+            return 1
+        print(answer)
+        return 0
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[1])
     parser.add_argument('--config', required=True, type=Path)
     args = parser.parse_args()

@@ -41,7 +41,25 @@ class PublicationTests(unittest.TestCase):
         signer.write_text('#!/usr/bin/python3\nimport sys\nprint("fixture-collaboration" if "--collaboration" in sys.argv else "fixture-publication")\n')
         signer.chmod(0o700)
         git = self.root / 'git-fixture'
-        git.write_text('#!/usr/bin/python3\nimport os,sys\nargs=[a.replace("https://github.com/example/project.git", '+repr(str(self.remote))+') for a in sys.argv[1:]]\nargs=[a.replace("protocol.file.allow=never","protocol.file.allow=always") for a in args]\nos.execv("/usr/bin/git",["git",*args])\n')
+        self.auth_log = self.root / 'auth-log'
+        git.write_text(f'''#!/usr/bin/python3
+import os,subprocess,sys
+args=sys.argv[1:]
+phase=next((name for name in ('ls-remote','fetch','push') if name in args),None)
+if phase:
+    # Exercise Git's real credential protocol even with a local offline remote.
+    result=subprocess.run(['/usr/bin/git','-c','credential.helper=','credential','fill'],
+        input='protocol=https\\nhost=github.com\\n\\n',text=True,capture_output=True)
+    fields=dict(line.split('=',1) for line in result.stdout.splitlines() if '=' in line)
+    expected='fixture-publication' if phase=='push' else 'fixture-collaboration'
+    if result.returncode or fields.get('username')!='x-access-token' or fields.get('password')!=expected:
+        sys.exit(91)
+    with open({str(self.auth_log)!r},'a') as stream:
+        stream.write(phase+'\\n')
+args=[a.replace('https://github.com/example/project.git',{str(self.remote)!r}) for a in args]
+args=[a.replace('protocol.file.allow=never','protocol.file.allow=always') for a in args]
+os.execv('/usr/bin/git',['git',*args])
+''')
         git.chmod(0o700)
         self.config = self.root / 'publisher.json'
         self.config.write_text(json.dumps({'state_dir':str(self.state), 'git':str(git),
@@ -77,6 +95,7 @@ class PublicationTests(unittest.TestCase):
         oid = self.commit()
         result = self.push()
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.auth_log.read_text().splitlines()), {'ls-remote','fetch','push'})
         self.assertEqual(self.git('--git-dir='+str(self.remote),'rev-parse','refs/heads/openai/clean',cwd=self.root),oid)
         token = subprocess.run([str(ROOT/'bin/aiwork-push-client'),'collaboration-token','fixture'],
                                env=self.env,capture_output=True,text=True,timeout=40)
@@ -84,6 +103,21 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(token.stdout.strip(),'fixture-collaboration')
         self.assertFalse((self.client_settings/'apps').exists())
         self.assertNotIn('fixture-publication',result.stdout+result.stderr)
+
+    def test_credential_definition_rename_preserves_publication(self):
+        # A definition rename must travel through the real Git credential bridge.
+        broker=self.code/'bin/aiwork-push-broker'
+        before=broker.read_text()
+        after=before.replace('AIWORK_PUBLISH_TOKEN','AIWORK_PUSH_TOKEN')
+        self.assertNotEqual(before,after)
+        broker.write_text(after)
+        (self.repo/'file.txt').write_text('ordinary authenticated publication\n')
+        oid=self.commit()
+        result=self.push('credential-definition')
+        self.assertEqual(result.returncode,0,result.stderr)
+        self.assertEqual(set(self.auth_log.read_text().splitlines()), {'ls-remote','fetch','push'})
+        self.assertEqual(self.git('--git-dir='+str(self.remote),'rev-parse',
+                                 'refs/heads/openai/credential-definition',cwd=self.root),oid)
 
     def test_private_content_is_refused_with_fixed_receipt(self):
         for content in ('ZZ-Imaginary-Publication-Fixture', 'sk'+'-'+'a'*30):
