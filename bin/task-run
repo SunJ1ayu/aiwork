@@ -173,9 +173,11 @@ def materials(manifest):
 
 def writing_prompt(manifest, contents):
     # Only the instruction and the registered contents cross to the model.
+    # Registered paths can carry source titles the writer must not see, so
+    # materials are marked by manifest order, never by name.
     parts = [manifest['instruction']]
-    for entry in manifest['files']:
-        parts.append('--- ' + entry['path'] + ' ---\n' + contents[entry['path']])
+    for number, entry in enumerate(manifest['files'], 1):
+        parts.append('--- material ' + str(number) + ' ---\n' + contents[entry['path']])
     return '\n\n'.join(parts)
 
 
@@ -247,65 +249,66 @@ def save(path, value):
     temporary.replace(path)
 
 
+def run_record(prefix, fields, work):
+    # One run folder and one record lifecycle for every command: an
+    # incomplete record exists before the first request, and success or
+    # failure lands in the same shape. A copy per command drifts apart the
+    # moment one side changes alone.
+    tasks = data_path('tasks')
+    tasks.mkdir(mode=0o700, parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=tasks))
+    path = folder / 'result.json'
+    record = dict(fields, version=1, status='incomplete')
+    save(path, record)
+    try:
+        receipt = work(record, path) or {}
+        record['status'] = 'complete'
+        save(path, record)
+    except Exception as error:
+        # Provider bodies, URLs and credentials must never leak into public receipts.
+        record['status'] = 'incomplete'
+        record['failure'] = type(error).__name__
+        save(path, record)
+        print(json.dumps({'status': 'incomplete', 'result': str(path)}))
+        return 1
+    print(json.dumps(dict({'status': 'complete', 'result': str(path)}, **receipt)))
+    return 0
+
+
 def evaluate(args):
     suite = load_suite(args.suite)
     suite_digest = digest(suite)
     comparisons = baselines(args.baseline, suite, suite_digest)
     model, token, timeout = model_setting(args.settings, args.model)
-    tasks = data_path('tasks')
-    tasks.mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix='model-evaluation-', dir=tasks))
-    path = folder / 'result.json'
-    result = {'version': 1, 'status': 'incomplete', 'model': args.model,
-              'model_digest': digest(model), 'suite_digest': suite_digest,
-              'scorer': SCORER, 'cases': [], 'comparisons': comparisons}
-    save(path, result)
-    try:
+    fields = {'model': args.model, 'model_digest': digest(model),
+              'suite_digest': suite_digest, 'scorer': SCORER,
+              'cases': [], 'comparisons': comparisons}
+
+    def work(record, path):
         for case in suite['cases']:
             output = infer(model, token, timeout, case['prompt'], suite['parameters'])
-            result['cases'].append({'id': case['id'], 'output': output,
+            record['cases'].append({'id': case['id'], 'output': output,
                 'score': case_score(case, output)})
-            save(path, result)
-        result['score'] = grade(suite, result['cases'])
-        result['status'] = 'complete'
-        save(path, result)
-    except Exception as error:
-        # Provider bodies, URLs and credentials must never leak into public receipts.
-        result['status'] = 'incomplete'
-        result['failure'] = type(error).__name__
-        save(path, result)
-        print(json.dumps({'status': 'incomplete', 'result': str(path)}))
-        return 1
-    print(json.dumps({'status': 'complete', 'result': str(path), 'score': result['score']}))
-    return 0
+            save(path, record)
+        record['score'] = grade(suite, record['cases'])
+        return {'score': record['score']}
+
+    return run_record('model-evaluation-', fields, work)
 
 
 def write(args):
     manifest = load_manifest(args.manifest)
     model, token, timeout = model_setting(args.settings, args.model)
     contents = materials(manifest)
-    tasks = data_path('tasks')
-    tasks.mkdir(mode=0o700, parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix='isolated-writing-', dir=tasks))
-    path = folder / 'result.json'
-    result = {'version': 1, 'status': 'incomplete', 'model': args.model,
-              'model_digest': digest(model), 'manifest_digest': digest(manifest),
+    fields = {'model': args.model, 'model_digest': digest(model),
+              'manifest_digest': digest(manifest),
               'instruction': manifest['instruction'], 'files': manifest['files']}
-    save(path, result)
-    try:
-        result['output'] = infer(model, token, timeout, writing_prompt(manifest, contents),
+
+    def work(record, _path):
+        record['output'] = infer(model, token, timeout, writing_prompt(manifest, contents),
                                  manifest['parameters'])
-        result['status'] = 'complete'
-        save(path, result)
-    except Exception as error:
-        # Provider bodies, URLs and credentials must never leak into public receipts.
-        result['status'] = 'incomplete'
-        result['failure'] = type(error).__name__
-        save(path, result)
-        print(json.dumps({'status': 'incomplete', 'result': str(path)}))
-        return 1
-    print(json.dumps({'status': 'complete', 'result': str(path)}))
-    return 0
+
+    return run_record('isolated-writing-', fields, work)
 
 
 def main():
