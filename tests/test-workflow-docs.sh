@@ -232,7 +232,7 @@ def check_workflow(text, execute=False):
             return result
         assert run().returncode == 0 and (directory/'created').is_file()
         for body in ('#!/bin/sh\nexit 1\n', '#!/bin/sh\nexit 0\n'):
-            (directory/'created').unlink()
+            (directory/'created').unlink(missing_ok=True)
             (directory/'aiwork-push-client').write_text(body)
             assert run().returncode != 0 and not (directory/'created').exists()
 
