@@ -105,8 +105,8 @@ os.execv('/usr/bin/git',['git',*args])
         self.git('commit', '-qm', 'fixture update')
         return self.git('rev-parse', 'HEAD')
 
-    def push(self, branch='clean', *options):
-        return subprocess.run(['git','push',*options,'aiwork::fixture','HEAD:refs/heads/openai/'+branch],
+    def push(self, branch='clean', *options, remote='aiwork::fixture'):
+        return subprocess.run(['git','push',*options,remote,'HEAD:refs/heads/openai/'+branch],
                               cwd=self.repo, env=self.env, text=True, capture_output=True, timeout=50)
 
     def test_clean_publication_and_collaboration(self):
@@ -143,9 +143,12 @@ os.execv('/usr/bin/git',['git',*args])
         broker = self.code/'bin/aiwork-push-broker'
         source = broker.read_text()
         broker.write_text(source.replace('AIWORK_PUBLISH_REMOTE', 'FIXTURE_ROUTE_AUTHORITY'))
-        env = dict(self.env, AIWORK_PUBLISH_TOKEN='fixture-secret',
-                   AIWORK_PUBLISH_REMOTE='https://github.com/example/project.git')
-        env['AIWORK_PUBLISH_PYTHON'] = str(self.settings/'programs/python3')
+        definitions = runpy.run_path(str(broker))
+        env = dict(self.env)
+        env[definitions['TOKEN_ENV']] = 'fixture-secret'
+        env[definitions['REMOTE_ENV']] = 'https://github.com/example/project.git'
+        if 'PYTHON_ENV' in definitions:
+            env[definitions['PYTHON_ENV']] = str(self.settings/'programs/python3')
         valid = subprocess.run([str(self.code/'bin/_push-askpass'),
                                 "Password for 'https://github.com': "],
                                env=env, text=True, capture_output=True)
@@ -161,7 +164,7 @@ os.execv('/usr/bin/git',['git',*args])
                                         env=env, text=True, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, '')
-        env.pop('AIWORK_PUBLISH_REMOTE')
+        env.pop(definitions['REMOTE_ENV'])
         result = subprocess.run([str(self.code/'bin/_push-askpass'),
                                  "Password for 'https://github.com': "],
                                 env=env, text=True, capture_output=True)
@@ -194,21 +197,23 @@ os.execv('/usr/bin/git',['git',*args])
                                  'refs/heads/openai/incremental', cwd=self.root), oid)
 
     def test_large_pack_is_stopped_before_producer_finishes(self):
-        sys.path.insert(0, str(ROOT/'bin'))
-        from _guarded_push_client import snapshot
         marker = self.root/'producer-finished'
         fake = self.root/'fake-bin'
         fake.mkdir()
         program = fake/'git'
-        program.write_text('#!'+sys.executable+'\nimport os,time\n'
-                          'while True:\n os.write(1,b"x"*65536)\n'
+        real_git = shutil.which('git')
+        program.write_text('#!'+sys.executable+'\nimport os,sys\n'
+                          f'if sys.argv[1] != "pack-objects": os.execv({real_git!r}, ["git", *sys.argv[1:]])\n'
+                          'for _ in range(1024):\n os.write(1,b"x"*65536)\n'
                           f'open({str(marker)!r},"w").close()\n')
         program.chmod(0o700)
-        from unittest.mock import patch
-        with patch.dict(os.environ, PATH=str(fake)+os.pathsep+os.environ['PATH']):
-            with self.assertRaisesRegex(ValueError, 'request_too_large'):
-                with snapshot('a'*40, (), 1024, 2):
-                    self.fail('oversized producer was accepted')
+        settings = self.client_settings/'push-client.json'
+        config = json.loads(settings.read_text())
+        config['max_pack_bytes'] = 1024
+        settings.write_text(json.dumps(config))
+        self.env['PATH'] = str(fake)+os.pathsep+self.env['PATH']
+        result = self.push('large-pack')
+        self.assertNotEqual(result.returncode, 0)
         self.assertFalse(marker.exists())
 
     def test_force_and_force_with_lease_keep_old_oid_constraint(self):
@@ -227,6 +232,11 @@ os.execv('/usr/bin/git',['git',*args])
         self.git('reset', '--hard', old)
         forced = self.push('lease', '--force')
         self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.git('remote', 'add', 'publisher', 'aiwork::fixture')
+        self.git('update-ref', 'refs/remotes/publisher/openai/lease', old)
+        self.git('reset', '--hard', new)
+        tracked = self.push('lease', '--force-with-lease', remote='publisher')
+        self.assertEqual(tracked.returncode, 0, tracked.stderr)
         self.assertNotEqual(old, new)
 
     def test_existing_remote_private_history_is_excluded(self):
@@ -249,10 +259,7 @@ os.execv('/usr/bin/git',['git',*args])
         self.assertIn('privacy_rejected', (self.state/'history.jsonl').read_text())
 
     def test_completed_push_survives_final_audit_failure(self):
-        broker = self.code/'bin/aiwork-push-broker'
-        source = broker.read_text()
-        source = source.replace("        # No request text,", "        if reason == 'published':\n            raise OSError('fixture audit failure')\n        # No request text,")
-        broker.write_text(source)
+        self.fail_audit('published')
         (self.repo/'file.txt').write_text('published despite audit failure\n')
         oid = self.commit()
         result = self.push('audit-failure')
@@ -271,6 +278,25 @@ os.execv('/usr/bin/git',['git',*args])
         # Existing auth phases alone do not prove which Git scans the commit.
         self.assertIn('rev-list', (self.root/'git-operations').read_text())
 
+    def test_prepublication_audit_failure_still_refuses(self):
+        self.fail_audit('checked')
+        (self.repo/'file.txt').write_text('not published without audit\n')
+        self.commit()
+        result = self.push('pre-audit-failure')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.git('--git-dir='+str(self.remote), 'for-each-ref',
+                                  'refs/heads/openai/pre-audit-failure', cwd=self.root))
+
+    def fail_audit(self, phase):
+        broker = self.code/'bin/aiwork-push-broker'
+        before = broker.read_text()
+        after = before.replace('    def audit(self, reason, request, report=None):\n',
+                               '    def audit(self, reason, request, report=None):\n'
+                               f'        if reason == {phase!r}:\n'
+                               '            raise OSError("fixture audit failure")\n')
+        self.assertNotEqual(before, after)
+        broker.write_text(after)
+
     def test_publisher_does_not_bootstrap_from_caller_settings(self):
         fake = self.root/'caller-settings'
         (fake/'programs').mkdir(parents=True)
@@ -287,6 +313,10 @@ os.execv('/usr/bin/git',['git',*args])
         (self.repo/'file.txt').write_text('fixed launcher\n')
         self.commit()
         self.assertEqual(self.push('fixed-launcher').returncode, 0)
+
+    def snapshot(self, oid):
+        from _guarded_push_client import snapshot
+        return self.enterContext(snapshot(oid, (), 10000000, 30))
 
     def test_private_content_is_refused_with_fixed_receipt(self):
         for content in ('ZZ-Imaginary-Publication-Fixture', 'sk'+'-'+'a'*30):
@@ -316,14 +346,14 @@ os.execv('/usr/bin/git',['git',*args])
                               cwd=self.repo,env=self.env,text=True,capture_output=True,timeout=50)
         self.assertNotEqual(result.returncode,0)
         sys.path.insert(0,str(ROOT/'bin'))
-        from _guarded_push_client import request, snapshot
+        from _guarded_push_client import request
         saved=os.getcwd()
         try:
             os.chdir(self.repo)
-            pack=snapshot(oid)
+            pack=self.snapshot(oid)
             config=json.loads((self.client_settings/'push-client.json').read_text())
             result=request(config,{'op':'push','route':'fixture','ref':'refs/heads/openai/stale',
-                'new':oid,'old':'1'*40,'force':True,'size':len(pack)},pack)
+                'new':oid,'old':'1'*40,'force':True,'size':pack.seek(0, 2)},pack)
             self.assertFalse(result['ok'])
             self.assertEqual(result['reason'],'remote_changed')
         finally:
@@ -331,22 +361,22 @@ os.execv('/usr/bin/git',['git',*args])
 
     def test_pinned_snapshot_and_later_revision(self):
         sys.path.insert(0,str(ROOT/'bin'))
-        from _guarded_push_client import request, snapshot
+        from _guarded_push_client import request
         (self.repo/'file.txt').write_text('checked snapshot\n')
         checked=self.commit()
         saved=os.getcwd()
         try:
             os.chdir(self.repo)
-            pack=snapshot(checked)
+            pack=self.snapshot(checked)
             (self.repo/'file.txt').write_text('ZZ-Imaginary-Publication-Fixture\n')
             later=self.commit()
             req={'op':'push','route':'fixture','ref':'refs/heads/openai/pinned',
-                 'old':'0'*40,'new':checked,'force':False,'size':len(pack)}
+                 'old':'0'*40,'new':checked,'force':False,'size':pack.seek(0, 2)}
             config=json.loads((self.client_settings/'push-client.json').read_text())
             self.assertTrue(request(config,req,pack)['ok'])
             self.assertEqual(self.git('--git-dir='+str(self.remote),'rev-parse','refs/heads/openai/pinned',cwd=self.root),checked)
             req.update(old=checked,new=later)
-            pack=snapshot(later);req['size']=len(pack)
+            pack=self.snapshot(later);req['size']=pack.seek(0, 2)
             self.assertFalse(request(config,req,pack)['ok'])
         finally:
             os.chdir(saved)
