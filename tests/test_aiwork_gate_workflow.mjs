@@ -162,7 +162,9 @@ const HIGH_RE = new RegExp([
 
 function highFiles() {
   const found = tracked("bin").filter((path) => !path.endsWith(".pyc") && HIGH_RE.test(read(path)));
-  for (const path of ["bin/gh-app-token", "bin/_secret-shapes", "bin/_secret_shapes.py", "bin/privacy-check", "bin/review-pr", "bin/aiwork-config", "bin/_aiwork_config.py"]) {
+  for (const path of ["bin/gh-app-token", "bin/_secret-shapes", "bin/_secret_shapes.py", "bin/privacy-check", "bin/review-pr", "bin/aiwork-config", "bin/_aiwork_config.py",
+      "bin/aiwork-push-broker", "bin/_guarded_push_client.py", "bin/_push-askpass",
+      "bin/aiwork-push-client", "bin/git-remote-aiwork"]) {
     assert.ok(found.includes(path), `量具:扫得到 ${path}`);
   }
   for (const path of ["bin/submimo", "bin/subkimi", "bin/_review_result.py", "bin/rust-check-review-tooling"]) {

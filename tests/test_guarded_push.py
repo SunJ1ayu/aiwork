@@ -5,6 +5,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _no_egress  # noqa: E402,F401
 import json
+import runpy
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -45,6 +47,8 @@ class PublicationTests(unittest.TestCase):
         git.write_text(f'''#!/usr/bin/python3
 import os,subprocess,sys
 args=sys.argv[1:]
+with open({str(self.root/'git-operations')!r},'a') as stream:
+    stream.write(' '.join(args)+'\\n')
 phase=next((name for name in ('ls-remote','fetch','push') if name in args),None)
 if phase:
     # Exercise Git's real credential protocol even with a local offline remote.
@@ -78,9 +82,16 @@ os.execv('/usr/bin/git',['git',*args])
         self.client_settings = self.root / 'client-settings'
         self.client_settings.mkdir()
         write_programs(self.client_settings)
+        # The deployed transport selects its interpreter before any request data.
+        self.launcher = self.root / 'launch-publisher'
+        self.launcher.write_text('#!/bin/sh\nexec /usr/bin/env -i PATH=/usr/bin:/bin '
+            + shlex.join([str(self.settings/'programs/python3'), '-E', '-s',
+                          str(self.code/'bin/aiwork-push-broker'), '--config', str(self.config)])
+            + '\n')
+        self.launcher.chmod(0o700)
         (self.client_settings / 'push-client.json').write_text(json.dumps({
             'timeout_seconds':40, 'max_pack_bytes':10000000,
-            'transport':[str(self.code / 'bin/aiwork-push-broker'),'--config',str(self.config)]}))
+            'transport':[str(self.launcher)]}))
         self.env = dict(os.environ, AIWORK_CONFIG_DIR=str(self.client_settings),
                         PATH=str(ROOT / 'bin')+os.pathsep+os.environ['PATH'])
         for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'AIWORK_APPS_DIR', 'AIWORK_BUILDER_FAMILY'):
@@ -94,8 +105,8 @@ os.execv('/usr/bin/git',['git',*args])
         self.git('commit', '-qm', 'fixture update')
         return self.git('rev-parse', 'HEAD')
 
-    def push(self, branch='clean'):
-        return subprocess.run(['git','push','aiwork::fixture','HEAD:refs/heads/openai/'+branch],
+    def push(self, branch='clean', *options):
+        return subprocess.run(['git','push',*options,'aiwork::fixture','HEAD:refs/heads/openai/'+branch],
                               cwd=self.repo, env=self.env, text=True, capture_output=True, timeout=50)
 
     def test_clean_publication_and_collaboration(self):
@@ -128,13 +139,23 @@ os.execv('/usr/bin/git',['git',*args])
                                  'refs/heads/openai/credential-definition',cwd=self.root),oid)
 
     def test_ambiguous_askpass_requests_are_refused(self):
+        # Mutating only the production definition must not disable the host test.
+        broker = self.code/'bin/aiwork-push-broker'
+        source = broker.read_text()
+        broker.write_text(source.replace('AIWORK_PUBLISH_REMOTE', 'FIXTURE_ROUTE_AUTHORITY'))
         env = dict(self.env, AIWORK_PUBLISH_TOKEN='fixture-secret',
                    AIWORK_PUBLISH_REMOTE='https://github.com/example/project.git')
+        env['AIWORK_PUBLISH_PYTHON'] = str(self.settings/'programs/python3')
+        valid = subprocess.run([str(self.code/'bin/_push-askpass'),
+                                "Password for 'https://github.com': "],
+                               env=env, text=True, capture_output=True)
+        self.assertEqual(valid.returncode, 0, valid.stderr)
+        self.assertEqual(valid.stdout, 'fixture-secret\n')
         for prompt in ("Password", "Username", "Password for github.com:",
                        "Password for 'https://github.com@elsewhere.invalid': ",
                        "Password for 'https://github.com#@elsewhere.invalid': ",
                        "Password for 'https://github.com': extra",
-                       "Password for 'https://github.com\\n.evil': "):
+                       "Password for 'https://github.com\n.evil': "):
             with self.subTest(prompt=prompt):
                 result = subprocess.run([str(self.code/'bin/_push-askpass'), prompt],
                                         env=env, text=True, capture_output=True)
@@ -146,6 +167,126 @@ os.execv('/usr/bin/git',['git',*args])
                                 env=env, text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, '')
+
+    def test_incremental_pack_fits_limit_and_ignores_unknown_remote_objects(self):
+        (self.repo/'large.bin').write_bytes(os.urandom(100000))
+        self.commit()
+        self.git('push', '-q', str(self.remote), 'HEAD:refs/heads/main')
+        # A remote-only commit must not be passed as an invalid exclusion.
+        other = self.root/'other'
+        self.git('clone', '-q', str(self.remote), str(other), cwd=self.root)
+        self.git('config', 'user.name', 'Fixture', cwd=other)
+        self.git('config', 'user.email', 'fixture@example.invalid', cwd=other)
+        self.git('checkout', '-qb', 'remote-only', 'origin/main', cwd=other)
+        (other/'other').write_text('remote only\n')
+        self.git('add', '.', cwd=other)
+        self.git('commit', '-qm', 'remote only', cwd=other)
+        self.git('push', '-q', str(self.remote), 'HEAD', cwd=other)
+        (self.repo/'file.txt').write_text('small new change\n')
+        oid = self.commit()
+        settings = self.client_settings/'push-client.json'
+        config = json.loads(settings.read_text())
+        config['max_pack_bytes'] = 4096
+        settings.write_text(json.dumps(config))
+        result = self.push('incremental')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git('--git-dir='+str(self.remote), 'rev-parse',
+                                 'refs/heads/openai/incremental', cwd=self.root), oid)
+
+    def test_large_pack_is_stopped_before_producer_finishes(self):
+        sys.path.insert(0, str(ROOT/'bin'))
+        from _guarded_push_client import snapshot
+        marker = self.root/'producer-finished'
+        fake = self.root/'fake-bin'
+        fake.mkdir()
+        program = fake/'git'
+        program.write_text('#!'+sys.executable+'\nimport os,time\n'
+                          'while True:\n os.write(1,b"x"*65536)\n'
+                          f'open({str(marker)!r},"w").close()\n')
+        program.chmod(0o700)
+        from unittest.mock import patch
+        with patch.dict(os.environ, PATH=str(fake)+os.pathsep+os.environ['PATH']):
+            with self.assertRaisesRegex(ValueError, 'request_too_large'):
+                with snapshot('a'*40, (), 1024, 2):
+                    self.fail('oversized producer was accepted')
+        self.assertFalse(marker.exists())
+
+    def test_force_and_force_with_lease_keep_old_oid_constraint(self):
+        base = self.git('rev-parse', 'HEAD')
+        (self.repo/'file.txt').write_text('first line\n')
+        old = self.commit()
+        self.git('push', '-q', str(self.remote), 'HEAD:refs/heads/openai/lease')
+        self.git('reset', '--hard', base)
+        (self.repo/'file.txt').write_text('divergent line\n')
+        new = self.commit()
+        self.assertNotEqual(self.push('lease').returncode, 0)
+        stale = self.push('lease', '--force-with-lease=refs/heads/openai/lease:'+base)
+        self.assertNotEqual(stale.returncode, 0)
+        leased = self.push('lease', '--force-with-lease=refs/heads/openai/lease:'+old)
+        self.assertEqual(leased.returncode, 0, leased.stderr)
+        self.git('reset', '--hard', old)
+        forced = self.push('lease', '--force')
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertNotEqual(old, new)
+
+    def test_existing_remote_private_history_is_excluded(self):
+        (self.repo/'old.txt').write_text('ZZ-Imaginary-Publication-Fixture\n')
+        self.commit()
+        self.git('push', '-q', str(self.remote), 'HEAD:refs/heads/main')
+        (self.repo/'file.txt').write_text('clean addition\n')
+        self.commit()
+        clean = self.push('old-history')
+        self.assertEqual(clean.returncode, 0, clean.stderr)
+        # This mutation must make precisely the same scenario fail.
+        broker = self.code/'bin/aiwork-push-broker'
+        source = broker.read_text()
+        changed = source.replace("'--not', '--remotes=origin'", "'--not', '--remotes=missing'")
+        self.assertNotEqual(source, changed)
+        broker.write_text(changed)
+        (self.repo/'file.txt').write_text('another clean addition\n')
+        self.commit()
+        self.assertNotEqual(self.push('old-history-mutated').returncode, 0)
+        self.assertIn('privacy_rejected', (self.state/'history.jsonl').read_text())
+
+    def test_completed_push_survives_final_audit_failure(self):
+        broker = self.code/'bin/aiwork-push-broker'
+        source = broker.read_text()
+        source = source.replace("        # No request text,", "        if reason == 'published':\n            raise OSError('fixture audit failure')\n        # No request text,")
+        broker.write_text(source)
+        (self.repo/'file.txt').write_text('published despite audit failure\n')
+        oid = self.commit()
+        result = self.push('audit-failure')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('audit_unavailable', result.stderr)
+        self.assertEqual(self.git('--git-dir='+str(self.remote), 'rev-parse',
+                                 'refs/heads/openai/audit-failure', cwd=self.root), oid)
+
+    def test_privacy_scan_uses_configured_git(self):
+        (self.repo/'file.txt').write_text('clean scan\n')
+        self.commit()
+        result = self.push('git-binding')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The configured wrapper sees every Git command, including scanner reads.
+        # Logging is injected independently of the scanner's invocation shape.
+        # Existing auth phases alone do not prove which Git scans the commit.
+        self.assertIn('rev-list', (self.root/'git-operations').read_text())
+
+    def test_publisher_does_not_bootstrap_from_caller_settings(self):
+        fake = self.root/'caller-settings'
+        (fake/'programs').mkdir(parents=True)
+        marker = self.root/'caller-python-ran'
+        python = fake/'programs/python3'
+        python.write_text('#!/bin/sh\ntouch '+shlex.quote(str(marker))+'\nexit 99\n')
+        python.chmod(0o700)
+        # Direct shell execution must fail closed rather than selecting Python.
+        result = subprocess.run(['/bin/sh', str(self.code/'bin/aiwork-push-broker'), '--help'],
+                                env=dict(self.env, AIWORK_CONFIG_DIR=str(fake)),
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(marker.exists())
+        (self.repo/'file.txt').write_text('fixed launcher\n')
+        self.commit()
+        self.assertEqual(self.push('fixed-launcher').returncode, 0)
 
     def test_private_content_is_refused_with_fixed_receipt(self):
         for content in ('ZZ-Imaginary-Publication-Fixture', 'sk'+'-'+'a'*30):
