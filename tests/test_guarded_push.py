@@ -200,8 +200,9 @@ os.execv('/usr/bin/git',['git',*args])
 
     def test_large_pack_is_stopped_before_producer_finishes(self):
         marker = self.root/'producer-finished'
-        fake = self.root/'fake-bin'
-        fake.mkdir()
+        # Git prepends its own exec-path before invoking helpers. The configured
+        # client program directory is prepended by _python after that step.
+        fake = self.client_settings/'programs'
         program = fake/'git'
         real_git = shutil.which('git')
         program.write_text('#!'+sys.executable+'\nimport os,sys\n'
