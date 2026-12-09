@@ -258,6 +258,10 @@ test("文档：本家构建身份的核对方法只写在受控推送一处，�
   assert.match(method, /发布环境/);
   assert.match(method, /本机操作员/);
   assert.match(method, /不读别的家族的钥匙/);
+  // #361：两个变量对两条命令都要生效。只给第一条带时，第二条解析成通用 build，
+  // 残留的 build.env 能让 --grant 假通过；这句警告不能只留在历史版本里。
+  assert.match(method, /两个变量对两条命令都生效/);
+  assert.match(method, /不带派活家族只会解析成通用 `build`，只放着通用 `build\.env` 也能通过，这种通过不算核对过本家身份/);
   const checklist = read("gate/README.md").split("\n").find((line) => /^4\. /.test(line) && line.includes("本家构建身份"));
   assert.ok(checklist, "部署清单第 4 步要核对本家构建身份");
   assert.match(checklist, /docs\/guarded-push\.md#部署边界与更新/);
