@@ -41,13 +41,27 @@
 
 | 设置项 | 在哪里 | 谁改 | 定义入口 | 核对与验收入口 |
 | --- | --- | --- | --- | --- |
-| 私人词表：私人名称、私人路径、主机名，一行一个 | 各机器本机设置 `~/.config/aiwork/private-terms` | 本机操作员 | [隐私检查](../README.md#tests-run-for-tooling-changes) | 真单验收：一次干净推送通过、一次带假私人名的推送被拒 |
+| 私人词表 | 发布方路由指定的设置目录 | 业主决定；本机操作员执行 | [设置定义](guarded-push.md#协议与本机设置) | [真单验收](guarded-push.md#真单验收) |
 | 写代码标签查询周期 | 派活宿主定时调度 | 本机操作员 | [来源启动与查看](mac-host.md#启动与查看) | [来源本机验收](mac-host.md#合并后本机验收) |
 | 评审标签扫描周期 | 评审机扫描服务与定时调度 | 本机操作员 | [评审标签触发](review-handoff.md#评审标签触发) | [评审扫描部署核对](linux-vm.md#评审扫描部署核对) |
 | 自动派评审扫描周期 | 评审机扫描服务与定时调度 | 本机操作员 | [自动触发](review-handoff.md#自动触发) | [评审扫描部署核对](linux-vm.md#评审扫描部署核对) |
 | 看门人监控对象、心跳、查询过期与连续失败阈值 | 看门人本机实现与配置 | 本机操作员 | [监控来源决定](https://github.com/SunJ1ayu/aiwork/issues/254#issuecomment-7267117303) | [看门人部署核对](mac-host.md#看门人部署核对) |
 | 评审标签定时器监控 | 看门人与评审机只读接线 | 本机操作员 | [部署缺口来源](https://github.com/SunJ1ayu/aiwork/issues/258#issuecomment-7271011618) | [看门人部署核对](mac-host.md#看门人部署核对)、[评审扫描部署核对](linux-vm.md#评审扫描部署核对) |
 | 评审腿连续交不上卷的报警 | 看门人接线 | 本机操作员 | 缺，[待办 #200](https://github.com/SunJ1ayu/aiwork/issues/200) | 缺，[待办 #200](https://github.com/SunJ1ayu/aiwork/issues/200) |
+| 发布机在线、发布程序最近一次处理请求没有因系统原因失败 | 看门人与发布机只读接线 | 本机操作员 | [发布记录定义](guarded-push.md#协议与本机设置) | [看门人部署核对](mac-host.md#看门人部署核对) |
+
+## 发布机
+
+部署位置按 [业主部署决定](https://github.com/SunJ1ayu/aiwork/issues/285#issuecomment-7551111852)；本清单不代表已部署，部署与真单验收仍在 [#285](https://github.com/SunJ1ayu/aiwork/issues/285) 记录。
+
+| 设置项 | 在哪里 | 谁改 | 定义入口 | 核对与验收入口 |
+| --- | --- | --- | --- | --- |
+| 发布方程序检出及依赖 | 独立发布机受保护部署 | 本机操作员 | [部署边界](guarded-push.md#部署边界与更新) | [部署更新](guarded-push.md#部署边界与更新)、[真单验收](guarded-push.md#真单验收) |
+| 发布配置与路由 | 发布机私有配置 | 本机操作员；身份与权限变化先由业主决定 | [设置定义](guarded-push.md#协议与本机设置) | [部署更新](guarded-push.md#部署边界与更新)、[真单验收](guarded-push.md#真单验收) |
+| App 角色与钥匙 | 发布方路由指定的设置目录 | 业主决定；本机操作员执行 | [设置定义](guarded-push.md#协议与本机设置) | [身份核对与部署更新](guarded-push.md#部署边界与更新)、[真单验收](guarded-push.md#真单验收) |
+| 受限 SSH 通道与执行方客户端设置 | 发布机固定入口与执行方本机设置 | 业主批准身份／权限／钥匙变化后由本机操作员部署 | [设置定义](guarded-push.md#协议与本机设置)、[通道边界](guarded-push.md#部署边界与更新) | [部署更新](guarded-push.md#部署边界与更新)、[真单验收](guarded-push.md#真单验收) |
+
+私人词表登记见 [扫描与看门人](#扫描与看门人)。
 
 ## 检出版本与固定提示
 

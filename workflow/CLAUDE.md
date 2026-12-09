@@ -89,6 +89,8 @@ review-pr PR --repo owner/name --leg LEG --retry-publish RUN_ID
 
 家族派活的启动入口按 [派活宿主运行手册](https://github.com/SunJ1ayu/aiwork/blob/main/docs/mac-host.md#安装与本机设置) 设置 `AIWORK_BUILDER_FAMILY`。推送和开 PR 都从这个入口继承家族，核对推送者和 PR 作者对应项目策略登记的账号。评审派发的家族由程序按推送记录认定，不从执行方自报。
 
+分支名必须以本家家族名加 `/` 开头；家族从项目 main 的 `.aiwork/policy.json` 中本家构建账号对应的 `builders` 条目的 `family` 读取，不另维护家族清单。不符合路由允许前缀的分支会被发布方拒绝；路由设置见 [受控推送设置](https://github.com/SunJ1ayu/aiwork/blob/main/docs/guarded-push.md#协议与本机设置)。
+
 防的是 PR #44 首次推送把令牌放进命令行参数，进程列表能看到；来历见 [#43](https://github.com/SunJ1ayu/aiwork/issues/43)。
 
 本机操作员按受控推送部署说明安装实际执行副本，将客户端的 `bin/` 加入执行方 PATH，配置 `push-client.json`，并在目标仓库设置拉取和推送地址。工作树继承仓库设置；不修改全局凭证设置。下面的 `ROUTE` 换成本机登记的路由名：
