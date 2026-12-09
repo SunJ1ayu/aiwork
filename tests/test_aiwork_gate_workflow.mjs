@@ -244,6 +244,26 @@ test("文档：干净同步沿用来源上的汇总降级跟原评审一样继�
   assert.match(skill, /记录只能降它自己那条提交上的 BLOCK，不能降别的提交的 BLOCK/);
 });
 
+test("文档：本家构建身份的核对方法只写在受控推送一处，部署清单只写指向", () => {
+  // #352 把核对命令从部署清单里删掉后没有任何文档接住（#356）；
+  // 命令从仓库里推出来：全部受跟踪的 Markdown 里只许出现在一处。
+  const commands = ["check-app-role build --resolve", "gh-app-token build --repo SunJ1ayu/aiwork --grant"];
+  for (const command of commands) {
+    const homes = tracked(".").filter((file) => file.endsWith(".md"))
+      .flatMap((file) => read(file).split(command).length - 1 ? [file] : []);
+    assert.deepEqual(homes, ["docs/guarded-push.md"], `${command} 只能在受控推送写明一处`);
+  }
+  const method = read("docs/guarded-push.md").split("\n## 部署边界与更新\n")[1].split(/\n## /)[0];
+  for (const command of commands) assert.match(method, new RegExp(command.replace(/[/.]/g, "\\$&")));
+  assert.match(method, /发布环境/);
+  assert.match(method, /本机操作员/);
+  assert.match(method, /不读别的家族的钥匙/);
+  const checklist = read("gate/README.md").split("\n").find((line) => /^4\. /.test(line) && line.includes("本家构建身份"));
+  assert.ok(checklist, "部署清单第 4 步要核对本家构建身份");
+  assert.match(checklist, /docs\/guarded-push\.md#部署边界与更新/);
+  assert.doesNotMatch(checklist, /check-app-role|--grant/);
+});
+
 test("aiwork-gate workflow：先检出调用方 main 的策略，再检出 aiwork main 的关卡，不检出 PR", () => {
   const text = read("templates/aiwork-gate.yml");
   assert.match(text, /^name: aiwork-gate$/m);
