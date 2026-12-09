@@ -1,6 +1,9 @@
 #!/bin/sh
-"""exec" "$(/usr/bin/dirname "$(/bin/realpath "$0")")/_python" "$0" "$@"
-Protected, single-request publisher. Deployment contract: docs/guarded-push.md."""
+''':'
+printf '%s\n' 'publisher: use the protected fixed-interpreter launcher' >&2
+exit 78
+':'''
+# Protected, single-request publisher. Deployment contract: docs/guarded-push.md.
 import argparse
 import json
 import os
@@ -17,6 +20,7 @@ BIN = Path(__file__).resolve().parent
 OID = re.compile(r'[0-9a-f]{40}')
 TOKEN_ENV = 'AIWORK_PUBLISH_TOKEN'
 REMOTE_ENV = 'AIWORK_PUBLISH_REMOTE'
+PYTHON_ENV = 'AIWORK_PUBLISH_PYTHON'
 
 
 class Refusal(Exception):
@@ -61,6 +65,7 @@ class Publisher:
         require(type(self.timeout) is int and self.timeout > 0 and
                 type(self.limit) is int and self.limit > 0, 'settings_invalid')
         self.git_program = str(protected(self.config['git']))
+        self.python_program = str(protected(sys.executable))
         self.token_command = self.config['token_command']
         require(isinstance(self.token_command, list) and self.token_command and
                 all(isinstance(arg, str) and arg for arg in self.token_command), 'settings_invalid')
@@ -125,6 +130,7 @@ class Publisher:
                    'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': '/dev/null',
                    'GIT_TERMINAL_PROMPT': '0', 'GIT_ATTR_NOSYSTEM': '1',
                    'GIT_ASKPASS': str(BIN / '_push-askpass')}
+            env[PYTHON_ENV] = self.python_program
             remote = 'https://github.com/' + route['repo'] + '.git'
             env[REMOTE_ENV] = remote
             # Only the reduced collaboration credential can leave the publisher.
@@ -133,11 +139,11 @@ class Publisher:
                 return {'ok': True, 'token': readonly}
             env[TOKEN_ENV] = readonly
             if op == 'list':
-                result = self.git('ls-remote', '--heads', remote, env=env, cwd=cwd)
+                result = self.git('ls-remote', '--refs', '--heads', '--tags', remote, env=env, cwd=cwd)
                 refs = []
                 for line in result.stdout.decode().splitlines():
                     oid, ref = line.split('\t')
-                    require(OID.fullmatch(oid) and ref.startswith('refs/heads/'), 'remote_invalid')
+                    require(OID.fullmatch(oid) and ref.startswith(('refs/heads/', 'refs/tags/')), 'remote_invalid')
                     refs.append([oid, ref])
                 return {'ok': True, 'refs': refs}
             ref, new, old = (request.get(k) for k in ('ref', 'new', 'old'))
@@ -174,7 +180,8 @@ class Publisher:
                                  env=env, cwd=cwd, check=False).returncode == 0, 'not_fast_forward')
             self.git('update-ref', 'refs/heads/checked', new, env=env, cwd=cwd)
             self.git('symbolic-ref', 'HEAD', 'refs/heads/checked', env=env, cwd=cwd)
-            checked = self.run([str(BIN / 'privacy-check'), '--', new, '--not', '--remotes=origin'],
+            checked = self.run([self.python_program, '-E', '-s', str(BIN / 'privacy-check'),
+                                '--git', self.git_program, '--', new, '--not', '--remotes=origin'],
                                env=env, cwd=cwd)
             if checked.returncode:
                 raise Refusal('privacy_rejected' if checked.returncode == 1 else 'privacy_check_unavailable',
@@ -215,7 +222,7 @@ def main():
             return 1
         print(answer)
         return 0
-    parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[1])
+    parser = argparse.ArgumentParser(description='Protected, single-request publisher.')
     parser.add_argument('--config', required=True, type=Path)
     args = parser.parse_args()
     publisher = None
@@ -229,7 +236,18 @@ def main():
         require(len(header) <= 65536 and header.endswith(b'\n'), 'request_invalid')
         request = json.loads(header)
         result = publisher.handle(request, sys.stdin.buffer)
-        publisher.audit('published' if request['op'] == 'push' else 'completed', request)
+        # The irreversible update has completed. Failure to record it must not
+        # turn confirmed success into a failed-push receipt.
+        if request['op'] == 'push':
+            try:
+                publisher.audit('published', request)
+            except Exception:
+                result['reason'] = 'audit_unavailable'
+                print('publisher: published; audit_unavailable', file=sys.stderr)
+            finally:
+                signal.alarm(0)
+        else:
+            publisher.audit('completed', request)
     except Exception as error:
         reason = str(error) if isinstance(error, Refusal) else 'publisher_unavailable'
         result = {'ok': False, 'reason': reason}

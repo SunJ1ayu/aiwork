@@ -90,8 +90,9 @@ function frameworkRoots(current = policy()) {
 function sameDirectoryCalls(file, code) {
   const found = [];
   // Shell/Python shared launchers spell exec as """exec". A command or
-  // source operand is an edge; an array, diagnostic or fixture string is not.
-  const calls = /^\s*(?:(?:"""exec"|exec|source|\.)\s+)?(["'])(\$\([^\n]+?\)|\$(?:\{(?:BIN|BIN_DIR)\}|(?:BIN|BIN_DIR)))\/([A-Za-z0-9_.-]+)\1(?=\s|$)/gm;
+  // source operand is an edge, also after a selected interpreter and flags;
+  // an array, diagnostic or fixture string is not.
+  const calls = /^\s*(?:(?:"""exec"|exec|source|\.)\s+)?(?:"\$\{[^}]+\}"\s+(?:-[A-Za-z]+\s+)*)?(["'])(\$\([^\n]+?\)|\$(?:\{(?:BIN|BIN_DIR)\}|(?:BIN|BIN_DIR)))\/([A-Za-z0-9_.-]+)\1(?=\s|$)/gm;
   for (const match of code.matchAll(calls)) {
     const directory = match[2];
     if (directory.startsWith("$(") &&
@@ -146,6 +147,7 @@ function binCalledByFramework(framework, readSource = read,
 }
 
 // high 同样不手列:bin 里真正碰私钥、令牌、git push、gh release 的文件。
+const PUBLICATION_RE = /['"]op['"]\s*:\s*['"](?:push|collaboration-token)['"]|\bself\.git\(['"]push['"]/;
 const HIGH_RE = new RegExp([
   /PRIVATE KEY/.source,
   /\breview_token\b/.source,
@@ -158,10 +160,28 @@ const HIGH_RE = new RegExp([
   /\bload_shapes\b/.source,
   /\bgit push\b/.source,
   /\bgh release\b/.source,
+  PUBLICATION_RE.source,
 ].join("|"));
 
 function highFiles() {
   const found = tracked("bin").filter((path) => !path.endsWith(".pyc") && HIGH_RE.test(read(path)));
+  // Publication wrappers inherit protection from the sensitive operation they
+  // execute/import; names and the number of wrappers are not a second registry.
+  const publication = new Set(found.filter(path => PUBLICATION_RE.test(read(path))));
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const path of tracked('bin').filter(path => !path.endsWith('.pyc'))) {
+      if (publication.has(path)) continue;
+      const code = read(path);
+      if ([...sameDirectoryCalls(path, code), ...sameDirectoryImports(path, code)]
+          .some(dependency => publication.has(dependency))) {
+        publication.add(path);
+        changed = true;
+      }
+    }
+  }
+  for (const path of publication) if (!found.includes(path)) found.push(path);
   for (const path of ["bin/gh-app-token", "bin/_secret-shapes", "bin/_secret_shapes.py", "bin/privacy-check", "bin/review-pr", "bin/aiwork-config", "bin/_aiwork_config.py",
       "bin/aiwork-push-broker", "bin/_guarded_push_client.py", "bin/_push-askpass",
       "bin/aiwork-push-client", "bin/git-remote-aiwork"]) {

@@ -142,13 +142,15 @@ os.execv('/usr/bin/git',['git',*args])
         # Mutating only the production definition must not disable the host test.
         broker = self.code/'bin/aiwork-push-broker'
         source = broker.read_text()
-        broker.write_text(source.replace('AIWORK_PUBLISH_REMOTE', 'FIXTURE_ROUTE_AUTHORITY'))
+        original_name = runpy.run_path(str(broker))['REMOTE_ENV']
+        changed = source.replace(repr(original_name), repr(original_name+'_FIXTURE'))
+        self.assertNotEqual(source, changed)
+        broker.write_text(changed)
         definitions = runpy.run_path(str(broker))
         env = dict(self.env)
         env[definitions['TOKEN_ENV']] = 'fixture-secret'
         env[definitions['REMOTE_ENV']] = 'https://github.com/example/project.git'
-        if 'PYTHON_ENV' in definitions:
-            env[definitions['PYTHON_ENV']] = str(self.settings/'programs/python3')
+        env[definitions['PYTHON_ENV']] = str(self.settings/'programs/python3')
         valid = subprocess.run([str(self.code/'bin/_push-askpass'),
                                 "Password for 'https://github.com': "],
                                env=env, text=True, capture_output=True)
@@ -215,6 +217,23 @@ os.execv('/usr/bin/git',['git',*args])
         result = self.push('large-pack')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(marker.exists())
+
+    def test_tag_only_history_is_not_repacked_or_rescanned(self):
+        (self.repo/'old.txt').write_text('ZZ-Imaginary-Publication-Fixture\n')
+        (self.repo/'large.bin').write_bytes(os.urandom(100000))
+        self.commit()
+        self.git('tag', '-a', 'old-only', '-m', 'fixture tag')
+        self.git('push', '-q', str(self.remote), 'refs/tags/old-only')
+        (self.repo/'file.txt').write_text('clean addition after tag\n')
+        oid = self.commit()
+        settings = self.client_settings/'push-client.json'
+        config = json.loads(settings.read_text())
+        config['max_pack_bytes'] = 4096
+        settings.write_text(json.dumps(config))
+        result = self.push('tag-history')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.git('--git-dir='+str(self.remote), 'rev-parse',
+                                 'refs/heads/openai/tag-history', cwd=self.root), oid)
 
     def test_force_and_force_with_lease_keep_old_oid_constraint(self):
         base = self.git('rev-parse', 'HEAD')
