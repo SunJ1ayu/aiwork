@@ -654,8 +654,9 @@ test('发布入口直接导入的仓内模块全部受判卷面和high保护', (
 
 test("文档：执行方分支前缀读取 builders family，发布机设置有定义与验收入口", () => {
   const workflow = read("workflow/CLAUDE.md").split("## 机器人推送与开 PR\n")[1];
-  assert.match(workflow, /分支名必须以本家家族名加 `\/` 开头/);
-  assert.match(workflow, /\.aiwork\/policy\.json.*`builders`.*`family`/);
+  assert.match(workflow, /约定分支名以本家家族名加 `\/` 开头/);
+  assert.match(workflow, /gate\/README\.md#执行方登记/);
+  assert.match(workflow, /结构化.*旧.*格式/);
   assert.match(workflow, /不符合.*发布方拒绝/);
   const settings = read("docs/machine-settings.md");
   const publisher = settings.split("## 发布机\n")[1]?.split("\n## ")[0];
@@ -666,22 +667,52 @@ test("文档：执行方分支前缀读取 builders family，发布机设置有�
     assert.match(row, /guarded-push\.md#部署边界与更新/);
     assert.match(row, /guarded-push\.md#真单验收/);
   }
-  const terms = settings.split("\n").find((line) => line.startsWith("| 私人词表"));
-  assert.match(terms, /发布方.*设置目录/);
-  assert.match(terms, /业主决定.*本机操作员/);
-  assert.match(terms, /guarded-push\.md#协议与本机设置/);
-  assert.match(terms, /guarded-push\.md#真单验收/);
+
   assert.match(publisher.split("\n").find((line) => line.includes("App 角色与钥匙")), /业主决定.*本机操作员/);
 });
 
-test("文档：看门人核对发布机与请求系统失败，CLI 内存下限不套发布机", () => {
+test("文档：私人词表登记同时覆盖本机与发布方，定义指回隐私检查", () => {
+  const terms = read("docs/machine-settings.md").split("\n").find((line) => line.startsWith("| 私人词表"));
+  assert.match(terms, /各机器本机设置目录/);
+  assert.match(terms, /发布方.*设置目录/);
+  assert.match(terms, /README\.md#tests-run-for-tooling-changes/);
+  assert.match(terms, /本机操作员/);
+  assert.match(terms, /guarded-push\.md#真单验收/);
+});
+
+test("文档：受控推送设置只在发布机一处登记，保留两端限制与状态目录", () => {
+  const settings = read("docs/machine-settings.md");
+  const sections = settings.split(/^## /m).slice(1);
+  const registrations = sections.flatMap((section) => section.split("\n")
+    .filter((line) => line.startsWith("|") && line.includes("guarded-push.md#协议与本机设置"))
+    .map((line) => ({ section: section.split("\n")[0], line })));
+  assert.ok(registrations.length > 0);
+  for (const { section, line } of registrations) {
+    assert.equal(section, "发布机", `同组设置不应在另一节重复登记：${line}`);
+  }
+  const rows = settings.split("\n").filter((line) => line.startsWith("|"));
+  for (const group of [/发布配置与路由|独立发布路由/, /受限 SSH 通道|执行方客户端设置|受控推送传输/]) {
+    assert.equal(rows.filter((line) => group.test(line)).length, 1, `同组设置只能登记一次：${group}`);
+  }
+  const publisher = settings.split("## 发布机\n")[1].split("\n## ")[0];
+  for (const item of ["分支范围", "检查设置", "状态目录", "发布方请求限制", "客户端请求限制"]) {
+    assert.ok(publisher.includes(item), `不得丢失既有设置：${item}`);
+  }
+});
+
+test("文档：看门人只在宿主查发布机实例运行状态，不读取发布机记录", () => {
   const monitor = read("docs/mac-host.md").split("## 看门人部署核对\n")[1].split("\n## ")[0];
-  assert.match(monitor, /发布机在线/);
-  assert.match(monitor, /state_dir\/history\.jsonl/);
-  assert.match(monitor, /正常拒绝/);
-  assert.match(monitor, /系统原因失败/);
-  assert.match(monitor, /读不到.*未验收/);
-  assert.match(read("docs/machine-settings.md").split("## 扫描与看门人\n")[1].split("\n## ")[0], /发布机在线.*最近一次.*系统原因失败/);
+  const row = read("docs/machine-settings.md").split("\n").find((line) => line.startsWith("| 发布机"));
+  for (const text of [monitor, row]) {
+    assert.match(text, /宿主/);
+    assert.match(text, /实例.*运行/);
+    assert.doesNotMatch(text, /history\.jsonl|state_dir|最近一次|系统原因|发布程序.*健康/);
+  }
+  assert.match(monitor, /不进发布机.*不读.*记录/);
+  assert.match(monitor, /issues\/285#issuecomment-7551435277/);
+});
+
+test("文档：CLI 内存下限不套发布机", () => {
   const roles = read("docs/linux-vm.md").split("## 角色部署与评审派发\n")[1].split("\n### ")[0];
   assert.match(roles, /跑 CLI 的执行方和评审方/);
   assert.match(roles, /发布机不跑 CLI.*不适用/);
