@@ -12,10 +12,11 @@ import sys
 from _secret_shapes import load_shapes
 
 BIN = Path(__file__).resolve().parent
+GIT = 'git'
 
 
 def git(*args, input=None):
-    return subprocess.run(['git', *args], input=input, stdout=subprocess.PIPE,
+    return subprocess.run([GIT, *args], input=input, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, check=True).stdout
 
 
@@ -89,18 +90,24 @@ class Scanner:
 
 
 def main():
+    global GIT
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[1])
     mode = parser.add_mutually_exclusive_group()
+    parser.add_argument('--git', type=Path, help='publisher-selected protected Git executable')
     mode.add_argument('--all', action='store_true', help='tracked and non-ignored working tree files')
     mode.add_argument('--files', nargs='+', metavar='PATH', help='selected local files, before git add')
     mode.add_argument('--unpublished', action='store_true',
                       help='commits on local branches and tags that no remote has')
     parser.add_argument('revisions', nargs='*', help='Git range (BASE..HEAD); HEAD checks all history')
     args = parser.parse_args()
+    if args.git is not None:
+        if not args.git.is_absolute():
+            parser.error('--git must be absolute')
+        GIT = str(args.git)
     if bool(args.revisions) == bool(args.all or args.files or args.unpublished):
         parser.error('指定提交范围、--all、--files 或 --unpublished 四者之一')
     try:
-        terms_path = Path(subprocess.check_output([str(BIN / 'aiwork-config'), 'path', 'private-terms'],
+        terms_path = Path(subprocess.check_output([sys.executable, '-E', '-s', str(BIN / 'aiwork-config'), 'path', 'private-terms'],
                                                  text=True).strip())
         try:
             terms = terms_path.read_text(encoding='utf-8')
@@ -125,7 +132,7 @@ def main():
             # 没推上去的提交 = 本地分支和标签上有、所有远端都没有的那些；换 ref 名绕不过去。
             # 空仓库里 HEAD 不存在，rev-list 不能带它。
             revisions = ['--branches', '--tags', '--not', '--remotes']
-            if subprocess.run(['git', 'rev-parse', '--verify', '--quiet', 'HEAD'],
+            if subprocess.run([GIT, 'rev-parse', '--verify', '--quiet', 'HEAD'],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
                 revisions = ['HEAD'] + revisions
             scanner.commits(revisions)
