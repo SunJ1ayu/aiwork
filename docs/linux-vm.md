@@ -136,7 +136,7 @@ export PATH="$HOME/.config/aiwork/programs:/opt/aiwork/bin:/usr/local/bin:/usr/b
 
 ## 角色部署与评审派发
 
-在每台 guest 的本机设置目录建立权限 600 的 `review.env`，格式与行为见 [README「评审位置」](../README.md#评审位置)。执行方选 `external`，评审方选 `local`；默认模板内存不变，小机器可在新实例的本机配置调到 2GiB，不能低于它，不修改公共模板中的默认值。
+在跑 CLI 的执行方和评审方 guest 的本机设置目录建立权限 600 的 `review.env`，格式与行为见 [README「评审位置」](../README.md#评审位置)。执行方选 `external`，评审方选 `local`；默认模板内存不变，小机器可在新实例的本机配置调到 2GiB，不能低于它，不修改公共模板中的默认值。发布机不跑 CLI，上述内存下限不适用；发布机资源按 [业主部署决定](https://github.com/SunJ1ayu/aiwork/issues/285#issuecomment-7551111852) 在本机设置，不在公共模板另设默认值。
 
 执行方内容推送的程序、协作权限和独立发布身份按 [受控推送部署](guarded-push.md#部署边界与更新) 安装；本家构建身份仍按 [执行方登记](../gate/README.md#执行方登记) 选择。评审方只部署 `review` 角色配置及对应私钥、各家评审登录。不要克隆已经放过凭证的执行方磁盘来建立评审机；使用干净模板、分别 clone 公开代码。私钥经业主已有的非公开入口逐项部署，不整包复制配置，不在命令行或日志中展示。旧副本是否删除、旧钥匙是否轮换由业主决定，本 PR 不移动或销毁任何凭证。
 
